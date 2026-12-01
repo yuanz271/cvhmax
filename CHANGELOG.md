@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.2
+
 ### Changed
 
 - Replaced the monolithic `jax.lax.while_loop` and `jax.debug.callback` in
