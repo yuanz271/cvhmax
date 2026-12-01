@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Lowered the default `max_iter` from 200 to 100. Fits stop on the convergence
+  criterion, so this only lowers the cap; a fit that needs more now has to ask
+  for it.
+
 ## 0.6.1
 
 ### Added

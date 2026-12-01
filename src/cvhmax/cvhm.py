@@ -168,7 +168,7 @@ class CVHM:
     lr : float, default=1.0
         Step size of the CVI update of the pseudo-observations. The fixed point
         does not depend on it; it only sets how fast the inner loop gets there.
-    max_iter : int, default=200
+    max_iter : int, default=100
         Maximum number of outer EM iterations.
     cvi_iter : int, default=20
         Fixed number of inner CVI smoothing iterations per EM step. The built-in
@@ -203,7 +203,7 @@ class CVHM:
     loading_config: dict | None = None
     lr: float = 1.0
     cvi: type[CVI] = field(init=False, default=Gaussian)
-    max_iter: int = 200
+    max_iter: int = 100
     cvi_iter: int = 20
     tol: float = 0.05
     min_iter: int = 2

@@ -105,7 +105,7 @@ A representative manifest is:
     "n_components": 2,
     "dt": 1.0,
     "lr": 1.0,
-    "max_iter": 200,
+    "max_iter": 100,
     "cvi_iter": 20,
     "tol": 0.05,
     "min_iter": 2,
