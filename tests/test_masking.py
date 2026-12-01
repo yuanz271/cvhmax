@@ -11,6 +11,7 @@ import numpy.testing as npt
 import pytest
 
 from cvhmax.readout import Params, loading_settings
+from cvhmax.cvi import CVI
 from cvhmax.gaussian import Gaussian
 from cvhmax.poisson import (
     MAX_LOGRATE,
@@ -429,29 +430,42 @@ def test_fit_rejects_invalid_params_alpha():
 
 
 @pytest.mark.parametrize("alpha, evidence", [(-1.0, 0.0), (1.0, jnp.nan)])
-def test_ard_fit_rejects_invalid_alpha_or_evidence(monkeypatch, alpha, evidence):
+def test_ard_fit_rejects_invalid_alpha_or_evidence(alpha, evidence):
     """A fit stops loudly when ARD precisions or evidence become invalid."""
     n_time, n_features = 8, 2
     rng = np.random.default_rng(0)
     y = jnp.asarray(rng.standard_normal((1, n_time, n_features)))
-    model = _ard_model(max_iter=1, cvi_iter=0)
-    original = Gaussian.solve_readout
 
-    def invalid_solve(cls, loading, settings, params, y, valid_y, m, V):
-        updated, _ = original(loading, settings, params, y, valid_y, m, V)
-        return (
-            Params(
-                C=updated.C,
-                d=updated.d,
-                R=updated.R,
-                alpha=jnp.full_like(updated.alpha, alpha),
-            ),
-            evidence,
+    class InvalidARDGaussian(Gaussian):
+        @classmethod
+        def solve_readout(cls, loading, settings, params, y, valid_y, m, V):
+            updated, _ = Gaussian.solve_readout(loading, settings, params, y, valid_y, m, V)
+            return (
+                Params(
+                    C=updated.C,
+                    d=updated.d,
+                    R=updated.R,
+                    alpha=jnp.full_like(updated.alpha, alpha),
+                ),
+                evidence,
+            )
+
+    kernel = HidaMatern(sigma=1.0, rho=1.0, omega=0.0, order=0)
+    try:
+        model = CVHM(
+            n_components=2,
+            dt=1.0,
+            kernels=[kernel, kernel],
+            observation="InvalidARDGaussian",
+            loading="ard",
+            max_iter=1,
+            min_iter=1,
+            cvi_iter=0,
         )
-
-    monkeypatch.setattr(Gaussian, "solve_readout", classmethod(invalid_solve))
-    with pytest.raises(FloatingPointError, match="non-positive|non-finite"):
-        model.fit(y, random_state=0)
+        with pytest.raises(FloatingPointError, match="non-positive|non-finite"):
+            model.fit(y, random_state=0)
+    finally:
+        CVI.registry.pop("InvalidARDGaussian", None)
 
 
 @pytest.mark.parametrize("observation", ["Gaussian", "Poisson"])

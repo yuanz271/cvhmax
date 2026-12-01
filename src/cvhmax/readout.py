@@ -186,10 +186,11 @@ def resolve_alpha(
     from a supplied precision, and ``"fixed"`` keeps one, so neither discards a
     precision the caller fitted earlier.
     """
+    dtype = jnp.result_type(1.0)
     if loading == "ridge" or supplied is None:
-        alpha = jnp.broadcast_to(jnp.asarray(settings["alpha"]), (n_latents,))
+        alpha = jnp.broadcast_to(jnp.asarray(settings["alpha"], dtype=dtype), (n_latents,))
     else:
-        alpha = jnp.broadcast_to(jnp.asarray(supplied), (n_latents,))
+        alpha = jnp.broadcast_to(jnp.asarray(supplied, dtype=dtype), (n_latents,))
     if loading == "ard" and not bool(jnp.all(jnp.isfinite(alpha) & (alpha > 0))):
         raise ValueError("params.alpha must be finite and strictly positive")
     return alpha

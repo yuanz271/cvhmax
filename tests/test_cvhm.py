@@ -1,4 +1,3 @@
-import jax
 import numpy as np
 import pytest
 from jax import numpy as jnp
@@ -565,7 +564,7 @@ def test_builtin_readouts_declare_their_loading_kinds():
         assert readout.supported_loadings == frozenset({"ridge", "ard", "fixed"})
 
 
-def test_progress_callback_is_ordered_and_idempotent(monkeypatch):
+def test_progress_updates_per_iteration(monkeypatch):
     class FakeProgress:
         def __init__(self):
             self.add_task_calls = []
@@ -592,70 +591,77 @@ def test_progress_callback_is_ordered_and_idempotent(monkeypatch):
 
     monkeypatch.setattr(cvhm_mod, "training_progress", lambda: fake_pbar)
 
-    class StaticReadout(Poisson):
-        """Poisson information with a no-op readout solver, to exercise progress."""
-
-        supported_loadings = frozenset({"fixed"})
-
-    recorded = []
-    import jax.debug as jdebug
-
-    def record_debug_callback(
-        callback, *args, ordered=False, partitioned=False, **kwargs
-    ):
-        recorded.append(
-            {
-                "callback": callback,
-                "args": args,
-                "ordered": ordered,
-                "partitioned": partitioned,
-                "kwargs": kwargs,
-            }
-        )
-
-    monkeypatch.setattr(jdebug, "callback", record_debug_callback)
-
-    n_devices = len(jax.devices())
-    sequences = max(1, n_devices)
-    T = 4
-    obs_dim = 3
-    n_components = 1
-
-    y = jnp.zeros((sequences, T, obs_dim))
-    valid_y = jnp.ones((sequences, T, 1), dtype=bool)
-
+    rng = np.random.default_rng(0)
+    y = jnp.asarray(rng.poisson(3.0, size=(2, 12, 3)).astype(float))
+    valid_y = jnp.ones_like(y, dtype=bool)
     kernels = [HidaMatern(1.0, 1.0, 0.0, 0)]
-    try:
-        model = CVHM(
-            n_components=n_components,
-            dt=1.0,
-            kernels=kernels,
-            observation="StaticReadout",
-            loading="fixed",
-            max_iter=3,
-        )
-        model.fit(y, valid_y=valid_y, random_state=0)
-    finally:
-        CVI.registry.pop("StaticReadout", None)
 
-    assert any(call["ordered"] is True for call in recorded), recorded
+    model = CVHM(
+        n_components=1,
+        dt=1.0,
+        kernels=kernels,
+        observation="Poisson",
+        loading="ridge",
+        cvi_iter=2,
+        max_iter=3,
+        min_iter=3,
+    )
+    model.fit(y, valid_y=valid_y, random_state=0)
 
-    cb_calls = [call for call in recorded if len(call["args"]) == 2]
-    assert cb_calls, recorded
-
-    cb = cb_calls[0]["callback"]
-    cb(0, 1.23)
-    cb(1, np.nan)
-    cb(2, 4.56)
-
-    assert fake_pbar.add_task_calls, "Expected add_task() to be called"
-    assert fake_pbar.update_calls, "Expected update() to be called"
+    assert len(fake_pbar.add_task_calls) == 1
     assert fake_pbar.add_task_calls[0]["fields"]["nell_display"] == "n/a"
+    assert [kwargs["completed"] for _, kwargs in fake_pbar.update_calls] == [1, 2, 3]
 
-    for _, kwargs in fake_pbar.update_calls:
-        assert "completed" in kwargs
+    for task_id, kwargs in fake_pbar.update_calls:
+        assert task_id == 123
         assert "advance" not in kwargs
-        assert 1 <= kwargs["completed"] <= 3
-        assert isinstance(kwargs.get("nell"), float)
-        expected_display = "n/a" if not np.isfinite(kwargs["nell"]) else f"{kwargs['nell']:.3f}"
-        assert kwargs["nell_display"] == expected_display
+        assert isinstance(kwargs["nell"], float) and np.isfinite(kwargs["nell"])
+        assert kwargs["nell_display"] == f"{kwargs['nell']:.3f}"
+
+
+def test_repeated_fit_and_infer_reuse_compiled_steps():
+    """Refitting with changed hyperparameters and calling infer() do not recompile."""
+    from cvhmax.cvhm import _e_step, _m_step
+
+    rng = np.random.default_rng(1)
+    y = jnp.asarray(rng.standard_normal((2, 20, 4)))
+    kernels = [HidaMatern(1.0, 1.0, 0.0, 0) for _ in range(2)]
+
+    e_before = _e_step._cache_size()
+    m_before = _m_step._cache_size()
+
+    first = CVHM(
+        n_components=2,
+        dt=1.0,
+        kernels=kernels,
+        observation="Gaussian",
+        loading="ridge",
+        loading_config={"alpha": 0.1},
+        cvi_iter=1,
+        lr=1.0,
+        max_iter=3,
+        min_iter=3,
+    ).fit(y, random_state=0)
+
+    e_cached = _e_step._cache_size()
+    m_cached = _m_step._cache_size()
+    assert e_cached - e_before <= 1
+    assert m_cached - m_before <= 1
+
+    second = CVHM(
+        n_components=2,
+        dt=1.0,
+        kernels=kernels,
+        observation="Gaussian",
+        loading="ridge",
+        loading_config={"alpha": [0.2, 0.5]},
+        cvi_iter=3,
+        lr=0.5,
+        max_iter=4,
+        min_iter=4,
+    ).fit(y, random_state=1)
+    second.infer(y)
+    first.infer(y)
+
+    assert _e_step._cache_size() == e_cached
+    assert _m_step._cache_size() == m_cached

@@ -170,7 +170,7 @@ class CVI:
     ) -> Array:
         """Failure code for a freshly fitted readout; ``READOUT_OK`` when healthy.
 
-        Called inside the traced EM loop, so it must be array-valued. The base
+        Called inside the jitted M-step, so it must be array-valued. The base
         checks what every ARD fit shares, the precisions and the evidence; a
         readout with fitted noise adds its own checks on top.
         """

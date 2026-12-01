@@ -1,7 +1,7 @@
 from functools import partial
 from typing import override
 
-from jax import Array, grad, numpy as jnp, vmap
+from jax import Array, grad, jit, numpy as jnp, vmap
 
 from .cvi import CVI, fa_init, initialization_data
 from .readout import Params, ard_fit_laplace
@@ -139,6 +139,23 @@ def poisson_cvi_step_stats_latent(
     grad_m = (observed_y - observed_deriv) @ C
     K = jnp.einsum("ni,n,nj->ij", C, observed_deriv, C)
     return grad_m + K @ m, K
+
+
+@jit
+def _solve_initial_poisson(
+    C: Array, d: Array, y: Array, valid_y: Array, m: Array, V: Array, penalty: Array
+) -> tuple[Array, Array]:
+    return lbfgs_solve(
+        (C, d),
+        partial(
+            poisson_readout_objective,
+            y=y,
+            valid_y=valid_y,
+            m=m,
+            V=V,
+            penalty=penalty,
+        ),
+    )
 
 
 class Poisson(CVI):
@@ -324,12 +341,6 @@ class Poisson(CVI):
         V = jnp.zeros((y.shape[0], n_factors, n_factors))
         if penalty is None:
             penalty = jnp.zeros(n_factors + 1)
-        C, d = lbfgs_solve(
-            (C, d),
-            partial(
-                poisson_readout_objective, y=y, valid_y=valid_y, m=m, V=V,
-                penalty=penalty,
-            ),
-        )
+        C, d = _solve_initial_poisson(C, d, y, valid_y, m, V, penalty)
 
         return Params(C=C, d=d, R=jnp.asarray(0.0))

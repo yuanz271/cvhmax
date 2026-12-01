@@ -188,6 +188,7 @@ def _polynomial_derivative_value(coefficients, derivative, tau):
     )
 
 
+@partial(jax.jit, static_argnums=(0,))
 def _state_covariance_from_polynomial(order, tau, sigma, rho, omega):
     """Assemble a state covariance from a Matérn polynomial and derivatives."""
     d = jnp.abs(tau)
@@ -270,6 +271,7 @@ def _adaptive_cholesky(K0, *, jitter):
     return factors[selected], K0 + candidates[selected] * eye
 
 
+@jax.jit
 def _dynamics_from_covariances(K0, Kt, *, jitter=0.0):
     """Derive dynamics using a Cholesky solve and conditional covariance.
 
