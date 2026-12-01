@@ -15,7 +15,11 @@ conversion formulas.
 
 ## CVI-EM Loop
 
-The `CVHM.fit` method alternates between:
+The `CVHM.fit` method runs the outer EM loop in Python over two module-level
+`@jax.jit` steps (the E-step and M-step), so compiled executables are reused
+across fits of the same shape, shared with `CVHM.infer`, and compatible with
+JAX's persistent compilation cache (`JAX_COMPILATION_CACHE_DIR`). Each
+iteration alternates between:
 
 1) CVI pseudo-observation refresh: `initialize_info` in latent space
 2) Forward-filter warm-up: lift → forward filter → project predictions → `update_pseudo`

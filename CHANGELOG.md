@@ -4,6 +4,12 @@
 
 ### Changed
 
+- Replaced the monolithic `jax.lax.while_loop` and `jax.debug.callback` in
+  `CVHM.fit` with a Python outer EM loop calling cached, module-level
+  `@jax.jit` E- and M-steps (plus jitted kernel dynamics and Poisson
+  initialization). Compiled steps are now reused across fits of the same shape,
+  shared by the post-loop posterior pass and `CVHM.infer`, and no longer require
+  a CPU host device for progress callbacks on GPU-only runs.
 - Lowered the default `max_iter` from 200 to 100. Fits stop on the convergence
   criterion, so this only lowers the cap; a fit that needs more now has to ask
   for it.

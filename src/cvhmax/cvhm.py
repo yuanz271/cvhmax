@@ -2,6 +2,7 @@ import math
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from os import PathLike
 from typing import Any, NamedTuple
 
@@ -47,14 +48,95 @@ class _InferenceContext(NamedTuple):
     M: Array
 
 
-class _FitState(NamedTuple):
-    """EM loop state with scalar counters and flags."""
+@jax.jit
+def _assemble_dynamics_matrices(
+    forwards: tuple[Array, ...],
+    forward_noises: tuple[Array, ...],
+    backwards: tuple[Array, ...],
+    backward_noises: tuple[Array, ...],
+    stationaries: tuple[Array, ...],
+) -> tuple[Array, Array, Array, Array, Array]:
+    """Assemble real block-diagonal dynamics matrices from per-kernel blocks."""
+    Af = real_repr(block_diag(*forwards))
+    Qf = symm(real_repr(block_diag(*forward_noises)))
+    Ab = real_repr(block_diag(*backwards))
+    Qb = symm(real_repr(block_diag(*backward_noises)))
+    Q0 = symm(real_repr(block_diag(*stationaries)))
+    return Af, Qf, Ab, Qb, Q0
 
-    iteration: int
-    params: Any
-    patience: int | Array
-    converged: bool
-    failure: int | Array
+
+@jax.jit
+def _invert_dynamics_noises(
+    Qf: Array, Qb: Array, Q0: Array
+) -> tuple[Array, Array, Array]:
+    """Invert forward, backward, and stationary state-space covariances."""
+    return cho_inv(Qf), cho_inv(Qb), cho_inv(Q0)
+
+
+@partial(jax.jit, static_argnames=("cvi",))
+def _e_step(
+    params: Any,
+    y: Array,
+    valid_y: Array,
+    context: _InferenceContext,
+    cvi_iter: int,
+    lr: float,
+    *,
+    cvi: type[CVI],
+) -> tuple[Array, Array, Array, Array]:
+    """Infer SDE information and projected GP moments for fixed readout."""
+    Af, Pf, Ab, Pb, z0, Z0, M = context
+    jl, Jl = vmap(cvi.initialize_info, in_axes=(None, 0, 0))(params, y, valid_y)
+    smooth_batch = vmap(
+        lambda jk, Jk, zk0, Zk0: bifilter(jk, Jk, zk0, Zk0, Af, Pf, Ab, Pb)
+    )
+    fwd_batch = vmap(
+        lambda jk, Jk, zk0, Zk0: information_filter((zk0, Zk0), (jk, Jk), Af, Pf)
+    )
+    j, J = lift(jl, Jl, M)
+    zp, Zp, _, _ = fwd_batch(j, J, z0, Z0)
+    m, V = project(zp, Zp, M)
+    jl, Jl = cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, 1.0)
+
+    def cvi_step(_, carry):
+        jl, Jl = carry
+        j, J = lift(jl, Jl, M)
+        z, Z = smooth_batch(j, J, z0, Z0)
+        m, V = project(z, Z, M)
+        return cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, lr)
+
+    jl, Jl = jax.lax.fori_loop(0, cvi_iter, cvi_step, (jl, Jl))
+    j, J = lift(jl, Jl, M)
+    z, Z = smooth_batch(j, J, z0, Z0)
+    m, V = project(z, Z, M)
+    return z, Z, m, V
+
+
+@partial(jax.jit, static_argnames=("cvi", "loading", "ard_iterations"))
+def _m_step(
+    params: Params,
+    y: Array,
+    valid_y: Array,
+    m: Array,
+    V: Array,
+    alpha: Array,
+    alpha_shape: float | Array | None,
+    alpha_rate: float | Array | None,
+    *,
+    cvi: type[CVI],
+    loading: Loading,
+    ard_iterations: int | None,
+) -> tuple[Params, Array, Array, Array]:
+    """Fit readout parameters for one EM iteration and evaluate diagnostics."""
+    settings: dict[str, Any] = {"alpha": alpha}
+    if loading == "ard":
+        settings["alpha_shape"] = alpha_shape
+        settings["alpha_rate"] = alpha_rate
+        settings["iterations"] = ard_iterations
+    updated, score = cvi.solve_readout(loading, settings, params, y, valid_y, m, V)
+    metric = readout_change(updated, params, ard=(loading == "ard"))
+    failure = cvi.readout_failure(loading, updated, score).astype(jnp.int32)
+    return updated, jnp.asarray(score), metric, failure
 
 
 def _prepare_observations(y: Array, valid_y: Array | None) -> tuple[Array, Array]:
@@ -218,6 +300,7 @@ class CVHM:
         if not math.isfinite(tol) or tol <= 0:
             raise ValueError(f"tol must be finite and strictly positive, got {self.tol!r}")
         self.tol = tol
+        self.lr = float(self.lr)
         self.max_iter = _validated_integer(self.max_iter, "max_iter", minimum=1)
         self.cvi_iter = _validated_integer(self.cvi_iter, "cvi_iter", minimum=0)
         self.min_iter = _validated_integer(self.min_iter, "min_iter", minimum=1)
@@ -268,12 +351,13 @@ class CVHM:
 
     def _matrices_from_dynamics(self, dynamics):
         """Assemble real block matrices from one prepared dynamics bundle."""
-        Af = real_repr(block_diag(*[item.forward for item in dynamics]))
-        Qf = symm(real_repr(block_diag(*[item.forward_noise for item in dynamics])))
-        Ab = real_repr(block_diag(*[item.backward for item in dynamics]))
-        Qb = symm(real_repr(block_diag(*[item.backward_noise for item in dynamics])))
-        Q0 = symm(real_repr(block_diag(*[item.stationary for item in dynamics])))
-        return Af, Qf, Ab, Qb, Q0
+        return _assemble_dynamics_matrices(
+            tuple(item.forward for item in dynamics),
+            tuple(item.forward_noise for item in dynamics),
+            tuple(item.backward for item in dynamics),
+            tuple(item.backward_noise for item in dynamics),
+            tuple(item.stationary for item in dynamics),
+        )
 
     def Af(self):
         """Forward transition matrix for the normalized latent SSM.
@@ -350,45 +434,20 @@ class CVHM:
         """Prepare the fixed dynamics and stationary state for inference."""
         dynamics = self._scaled_kernel_dynamics(self.dt)
         Af, Qf, Ab, Qb, Q0 = self._matrices_from_dynamics(dynamics)
+        Pf, Pb, Z0_single = _invert_dynamics_noises(Qf, Qb, Q0)
         L = Af.shape[0]
         return _InferenceContext(
-            Af, cho_inv(Qf), Ab, cho_inv(Qb),
+            Af, Pf, Ab, Pb,
             jnp.tile(jnp.zeros(L), (n_sequences, 1)),
-            jnp.tile(cho_inv(Q0), (n_sequences, 1, 1)),
+            jnp.tile(Z0_single, (n_sequences, 1, 1)),
             self.latent_mask(),
         )
 
     def _infer_state(self, params, y, valid_y, context):
         """Infer SDE information and projected GP moments for fixed readout."""
-        Af, Pf, Ab, Pb, z0, Z0, M = context
-        jl, Jl = vmap(self.cvi.initialize_info, in_axes=(None, 0, 0))(
-            params, y, valid_y
+        return _e_step(
+            params, y, valid_y, context, self.cvi_iter, float(self.lr), cvi=self.cvi
         )
-        smooth_batch = vmap(
-            lambda jk, Jk, zk0, Zk0: bifilter(jk, Jk, zk0, Zk0, Af, Pf, Ab, Pb)
-        )
-        fwd_batch = vmap(
-            lambda jk, Jk, zk0, Zk0: information_filter(
-                (zk0, Zk0), (jk, Jk), Af, Pf
-            )
-        )
-        j, J = lift(jl, Jl, M)
-        zp, Zp, _, _ = fwd_batch(j, J, z0, Z0)
-        m, V = project(zp, Zp, M)
-        jl, Jl = self.cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, 1.0)
-
-        def cvi_step(_, carry):
-            jl, Jl = carry
-            j, J = lift(jl, Jl, M)
-            z, Z = smooth_batch(j, J, z0, Z0)
-            m, V = project(z, Z, M)
-            return self.cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, self.lr)
-
-        jl, Jl = jax.lax.fori_loop(0, self.cvi_iter, cvi_step, (jl, Jl))
-        j, J = lift(jl, Jl, M)
-        z, Z = smooth_batch(j, J, z0, Z0)
-        m, V = project(z, Z, M)
-        return z, Z, m, V
 
     def fit(self, y: Array, valid_y: Array | None = None, *, random_state=None):
         """Fit the CVHM model to observations using CVI-EM.
@@ -452,66 +511,74 @@ class CVHM:
         params = Params(C=params.C, d=params.d, R=params.R, alpha=alpha)
         context = self._inference_context(y.shape[0])
 
+        float_dtype = jnp.result_type(1.0)
+        alpha_arg = jnp.broadcast_to(
+            jnp.asarray(settings["alpha"], dtype=float_dtype), (self.n_components,)
+        )
+        alpha_shape = (
+            jnp.asarray(settings["alpha_shape"], dtype=float_dtype)
+            if fits_ard
+            else None
+        )
+        alpha_rate = (
+            jnp.asarray(settings["alpha_rate"], dtype=float_dtype)
+            if fits_ard
+            else None
+        )
+        ard_iterations = settings["iterations"] if fits_ard else None
+
+        iteration = 0
+        patience = 0
+        converged = False
         with training_progress() as pbar:
             task_id = pbar.add_task(
                 "Training", total=self.max_iter, nell=jnp.nan, nell_display="n/a"
             )
-
-            initial = _FitState(0, params, 0, False, jnp.asarray(READOUT_OK, dtype=jnp.int32))
-
-            def cond(state):
-                return (
-                    (state.iteration < self.max_iter)
-                    & ~state.converged
-                    & (state.failure == READOUT_OK)
+            for step in range(self.max_iter):
+                _, _, m, V = self._infer_state(params, y, valid_y, context)
+                updated, score_arr, metric_arr, failure_arr = _m_step(
+                    params,
+                    y,
+                    valid_y,
+                    m,
+                    V,
+                    alpha_arg,
+                    alpha_shape,
+                    alpha_rate,
+                    cvi=self.cvi,
+                    loading=self.loading,
+                    ard_iterations=ard_iterations,
                 )
+                score = float(score_arr)
+                metric = float(metric_arr) if step > 0 else math.inf
+                failure = int(failure_arr)
 
-            def body(state):
-                _, _, m, V = self._infer_state(state.params, y, valid_y, context)
-                updated, nell = self.cvi.solve_readout(
-                    self.loading, settings, state.params, y, valid_y, m, V
-                )
-                metric = jnp.where(
-                    state.iteration > 0,
-                    readout_change(
-                        updated, state.params, ard=fits_ard
-                    ),
-                    jnp.inf,
-                )
-                iteration = state.iteration + 1
+                iteration = step + 1
+                params = updated
                 passing = (
-                    jnp.isfinite(metric) & (metric <= self.tol) & (iteration >= self.min_iter)
+                    math.isfinite(metric)
+                    and (metric <= self.tol)
+                    and (iteration >= self.min_iter)
                 )
-                patience = jnp.where(passing, state.patience + 1, 0)
-                converged = passing & (patience >= self.convergence_patience)
-                failure = self.cvi.readout_failure(self.loading, updated, nell).astype(
-                    jnp.int32
+                patience = patience + 1 if passing else 0
+                converged = passing and (patience >= self.convergence_patience)
+                pbar.update(
+                    task_id,
+                    completed=iteration,
+                    nell=score,
+                    nell_display=f"{score:.3f}" if math.isfinite(score) else "n/a",
                 )
-                jax.debug.callback(
-                    lambda step_i, x: pbar.update(
-                        task_id,
-                        completed=int(step_i) + 1,
-                        nell=float(x),
-                        nell_display=(
-                            f"{float(x):.3f}" if math.isfinite(float(x)) else "n/a"
-                        ),
-                    ),
-                    state.iteration,
-                    nell,
-                    ordered=True,
-                )
-                return _FitState(iteration, updated, patience, converged, failure)
+                if failure != READOUT_OK:
+                    raise FloatingPointError(FAILURE_MESSAGES[failure])
+                if converged:
+                    break
 
-            result = jax.lax.while_loop(cond, body, initial)
-
-        if int(result.failure) != READOUT_OK:
-            raise FloatingPointError(FAILURE_MESSAGES[int(result.failure)])
-        z, Z, m, V = self._infer_state(result.params, y, valid_y, context)
-        self.params = result.params
+        z, Z, m, V = self._infer_state(params, y, valid_y, context)
+        self.params = params
         self.latent = (z, Z)
         self.posterior = (m, V)
-        self.converged_ = bool(result.converged)
-        self.n_iter_ = int(result.iteration)
+        self.converged_ = converged
+        self.n_iter_ = iteration
         return self
 
     def get_config(self) -> dict:
