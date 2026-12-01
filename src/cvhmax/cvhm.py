@@ -75,6 +75,15 @@ def _invert_dynamics_noises(
     return cho_inv(Qf), cho_inv(Qb), cho_inv(Q0)
 
 
+class _EStepState(NamedTuple):
+    """Where an E-step ended: latent pseudo-observations and the posterior they give."""
+
+    j: Array
+    J: Array
+    m: Array
+    V: Array
+
+
 @partial(jax.jit, static_argnames=("cvi",))
 def _e_step(
     params: Any,
@@ -83,22 +92,36 @@ def _e_step(
     context: _InferenceContext,
     cvi_iter: int,
     lr: float,
+    start: _EStepState | None,
     *,
     cvi: type[CVI],
-) -> tuple[Array, Array, Array, Array]:
-    """Infer SDE information and projected GP moments for fixed readout."""
+) -> tuple[Array, Array, _EStepState]:
+    """Infer SDE information and projected GP moments for fixed readout.
+
+    With ``start``, the CVI iterations continue from where the previous E-step
+    ended: the pseudo-observations are first updated under ``params`` at the
+    previous posterior. This keeps a truncated E-step from discarding the
+    progress of earlier ones, so successive EM iterations refine a single
+    solve. Without it, the iterations begin from the observation model's
+    initial pseudo-observations, propagated through one forward filter.
+    """
     Af, Pf, Ab, Pb, z0, Z0, M = context
-    jl, Jl = vmap(cvi.initialize_info, in_axes=(None, 0, 0))(params, y, valid_y)
     smooth_batch = vmap(
         lambda jk, Jk, zk0, Zk0: bifilter(jk, Jk, zk0, Zk0, Af, Pf, Ab, Pb)
     )
-    fwd_batch = vmap(
-        lambda jk, Jk, zk0, Zk0: information_filter((zk0, Zk0), (jk, Jk), Af, Pf)
-    )
-    j, J = lift(jl, Jl, M)
-    zp, Zp, _, _ = fwd_batch(j, J, z0, Z0)
-    m, V = project(zp, Zp, M)
-    jl, Jl = cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, 1.0)
+    if start is None:
+        jl, Jl = vmap(cvi.initialize_info, in_axes=(None, 0, 0))(params, y, valid_y)
+        fwd_batch = vmap(
+            lambda jk, Jk, zk0, Zk0: information_filter((zk0, Zk0), (jk, Jk), Af, Pf)
+        )
+        j, J = lift(jl, Jl, M)
+        zp, Zp, _, _ = fwd_batch(j, J, z0, Z0)
+        m, V = project(zp, Zp, M)
+        jl, Jl = cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, 1.0)
+    else:
+        jl, Jl = cvi.update_pseudo(
+            params, y, valid_y, start.m, start.V, start.j, start.J, lr
+        )
 
     def cvi_step(_, carry):
         jl, Jl = carry
@@ -111,7 +134,7 @@ def _e_step(
     j, J = lift(jl, Jl, M)
     z, Z = smooth_batch(j, J, z0, Z0)
     m, V = project(z, Z, M)
-    return z, Z, m, V
+    return z, Z, _EStepState(jl, Jl, m, V)
 
 
 def _relative_change(value_new: Array, value_old: Array) -> Array:
@@ -289,12 +312,19 @@ class CVHM:
         ``{"alpha": 0.5}`` or ``{"iterations": 20}``.
     lr : float, default=1.0
         Step size of the CVI update of the pseudo-observations. The fixed point
-        does not depend on it; it only sets how fast the inner loop gets there.
+        does not depend on it. Undamped steps converge fastest from a fresh
+        start but can settle into a period-2 oscillation of the posterior; a
+        step of ``0.5`` maps an undamped rate ``lambda`` to ``(1 + lambda) / 2``,
+        which is stable for ``lambda`` in ``(-3, 1)`` at the cost of slower
+        convergence.
     max_iter : int, default=100
         Maximum number of outer EM iterations.
     cvi_iter : int, default=20
-        Fixed number of inner CVI smoothing iterations per EM step. The built-in
-        Gaussian readout requires no refinement, so 0 is sufficient for it.
+        Fixed number of inner CVI smoothing iterations per EM step. During
+        :meth:`fit` each E-step continues from where the previous one ended, so
+        the iterations accumulate across EM steps; :meth:`infer` on new data
+        starts afresh. The built-in Gaussian readout requires no refinement, so
+        0 is sufficient for it.
     tol : float, default=0.05
         Convergence tolerance on the readout-parameter change.
     min_iter : int, default=2
@@ -491,10 +521,10 @@ class CVHM:
             self.latent_mask(),
         )
 
-    def _infer_state(self, params, y, valid_y, context):
-        """Infer SDE information and projected GP moments for fixed readout."""
+    def _infer_state(self, params, y, valid_y, context, start=None):
+        """Infer SDE information and the E-step state for fixed readout; see `_e_step`."""
         return _e_step(
-            params, y, valid_y, context, self.cvi_iter, float(self.lr), cvi=self.cvi
+            params, y, valid_y, context, self.cvi_iter, float(self.lr), start, cvi=self.cvi
         )
 
     def fit(self, y: Array, valid_y: Array | None = None, *, random_state=None):
@@ -587,8 +617,10 @@ class CVHM:
                 nell_display="n/a",
                 change_display="n/a",
             )
+            state = None
             for step in range(self.max_iter):
-                _, _, m, V = self._infer_state(params, y, valid_y, context)
+                _, _, state = self._infer_state(params, y, valid_y, context, state)
+                m, V = state.m, state.V
                 updated, score, changes, failure = _m_step(
                     params,
                     y,
@@ -638,7 +670,8 @@ class CVHM:
                 if converged:
                     break
 
-        z, Z, m, V = self._infer_state(params, y, valid_y, context)
+        z, Z, state = self._infer_state(params, y, valid_y, context, state)
+        m, V = state.m, state.V
         if not bool(jnp.all(jnp.isfinite(m)) & jnp.all(jnp.isfinite(V))):
             raise FloatingPointError(
                 f"{FAILURE_MESSAGES[NONFINITE_POSTERIOR]} at the final readout"
@@ -771,8 +804,8 @@ class CVHM:
         y, valid_y = _prepare_observations(y, valid_y)
         self.cvi.check_params(self.params, y.shape[-1])
         context = self._inference_context(y.shape[0])
-        _, _, m, V = self._infer_state(self.params, y, valid_y, context)
-        return m, V
+        _, _, state = self._infer_state(self.params, y, valid_y, context)
+        return state.m, state.V
 
     def transform(self, y: Array, valid_y: Array):
         """Infer latent trajectories for new data.

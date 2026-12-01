@@ -21,24 +21,42 @@ across fits of the same shape, shared with `CVHM.infer`, and compatible with
 JAX's persistent compilation cache (`JAX_COMPILATION_CACHE_DIR`). Each
 iteration alternates between:
 
-1) CVI pseudo-observation refresh: `initialize_info` in latent space
-2) Forward-filter warm-up: lift → forward filter → project predictions → `update_pseudo`
-3) CVI iterations: lift → bifilter → project → `update_pseudo` (repeated)
-4) Readout update: `CVI.solve_readout` in latent space
+1) Starting pseudo-observations: on the first iteration, `initialize_info` in
+   latent space followed by a forward-filter warm-up (lift → forward filter →
+   project predictions → `update_pseudo`); on every later iteration, an
+   `update_pseudo` under the new readout at the previous E-step's final
+   pseudo-observations and posterior
+2) CVI iterations: lift → bifilter → project → `update_pseudo` (repeated)
+3) Readout update: `CVI.solve_readout` in latent space
 
 The inner CVI loop runs a fixed `cvi_iter` count (default 20), not a
-convergence test. Increasing it can improve Poisson inference at additional
-computational cost, but does not guarantee convergence. For the built-in
-Gaussian readout, the observation information is already exact and does not
-change during these iterations, so `cvi_iter=0` gives the same posterior.
+convergence test. Because each E-step continues from where the previous one
+ended, the inner iterations accumulate across EM iterations rather than
+restarting, and the truncated E-step does not discard earlier progress. Restarting
+every E-step from `initialize_info` made the readout chase posteriors that never
+converged: on a 476-trial, 523-unit Poisson session the restarted fit oscillated
+without meeting `tol` within 50 iterations, while the continued fit decreased
+its readout score monotonically and stopped after 17. The final posterior is
+computed the same way. `CVHM.infer` has no previous E-step to continue from and
+starts afresh, so on new data it needs more `cvi_iter` to reach the same
+accuracy. For the built-in Gaussian readout, `update_pseudo` recomputes the
+exact observation information for the current readout, so `cvi_iter=0` gives
+the same posterior.
+
+Undamped steps (`lr=1`) converge fastest from a fresh start but can settle into
+a period-2 oscillation of the posterior near a fixed point; `lr<1` removes it
+at the cost of slower convergence.
 
 ```
 CVHM loop:
-    j, J = CVI.initialize_info(params, y, valid_y)              # latent (per-time-step)
-    j_s, J_s = lift(j, J, M)                                    # latent → state
-    zp, Zp = forward_filter(j_s, J_s, ...)                      # state (predicted)
-    m_w, V_w = project(zp, Zp, M)                               # state → latent
-    j, J = CVI.update_pseudo(params, y, valid_y, m_w, V_w, ...) # warm-up
+    if first EM iteration:
+        j, J = CVI.initialize_info(params, y, valid_y)          # latent (per-time-step)
+        j_s, J_s = lift(j, J, M)                                # latent → state
+        zp, Zp = forward_filter(j_s, J_s, ...)                  # state (predicted)
+        m_w, V_w = project(zp, Zp, M)                           # state → latent
+        j, J = CVI.update_pseudo(params, y, valid_y, m_w, V_w, ...)  # warm-up
+    else:
+        j, J = CVI.update_pseudo(params, y, valid_y, m, V, j, J, lr)  # continue
     for each CVI iteration:
         j_s, J_s = lift(j, J, M)                                # latent → state
         z, Z = bifilter(j_s, J_s, ...)                          # state

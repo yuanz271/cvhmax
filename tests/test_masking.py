@@ -314,9 +314,21 @@ def test_broadcast_masks_and_final_posterior(observation):
     model.fit(y, valid_y=mask, random_state=0)
     projected = project(*model.latent, model.latent_mask())
     fresh = model.infer(y, valid_y=mask)
-    for cached, from_state, inferred in zip(model.posterior, projected, fresh):
+    for cached, from_state in zip(model.posterior, projected):
         npt.assert_allclose(cached, from_state, rtol=1e-6, atol=1e-8)
-        npt.assert_allclose(cached, inferred, rtol=1e-6, atol=1e-8)
+    if observation == "Gaussian":
+        # Conjugate: every E-step is exact, so a fresh one reproduces the fit's.
+        for cached, inferred in zip(model.posterior, fresh):
+            npt.assert_allclose(cached, inferred, rtol=1e-6, atol=1e-8)
+    else:
+        # The fit's E-steps continue one another; a fresh one starts over, so the
+        # fitted posterior is the closer of the two to the converged posterior.
+        converged = _model(observation)
+        converged.params, converged.cvi_iter = model.params, 500
+        reference = converged.infer(y, valid_y=mask)[0]
+        def error(mean):
+            return float(jnp.linalg.norm(mean - reference))
+        assert error(model.posterior[0]) < 0.5 * error(fresh[0])
 
 
 def test_single_sequence_broadcast_masks():

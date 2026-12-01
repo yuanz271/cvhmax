@@ -77,7 +77,10 @@ archive format and compatibility policy.
     non-zero loadings, or the E-step returns zero latents and EM cannot leave
     that corner
   - `initialize_info(params, y, valid_y)` — pseudo-obs info in latent space
-  - `update_pseudo(params, y, valid_y, m, V, j, J, lr)` — CVI update in latent space
+  - `update_pseudo(params, y, valid_y, m, V, j, J, lr)` — CVI update in latent
+    space; during `fit` the `(j, J)` it receives may come from the previous
+    readout, so a conjugate readout must recompute its information rather than
+    return them unchanged
   - `readout_objective(params, y, valid_y, m, V, penalty)` — penalised negative
     expected log-likelihood, averaged per observed time step, on data flattened
     over sequences and time

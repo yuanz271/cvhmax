@@ -215,7 +215,7 @@ def test_default_poisson_cvi_refines_posterior():
     assert default.cvi_iter == 20
     context = default._inference_context(1)
     means = [
-        np.asarray(m._infer_state(params, y, mask, context)[2])
+        np.asarray(m._infer_state(params, y, mask, context)[2].m)
         for m in (model(cvi_iter=5), default, model(cvi_iter=80))
     ]
     reference = means[-1]
@@ -235,8 +235,10 @@ def test_gaussian_inference_does_not_require_cvi_iterations():
     default = CVHM(n_components=1, dt=0.2, kernels=[kernel])
     no_iterations = CVHM(n_components=1, dt=0.2, kernels=[kernel], cvi_iter=0)
     context = default._inference_context(1)
-    default_moments = default._infer_state(params, y, mask, context)[2:]
-    direct_moments = no_iterations._infer_state(params, y, mask, context)[2:]
+    default_state = default._infer_state(params, y, mask, context)[2]
+    direct_state = no_iterations._infer_state(params, y, mask, context)[2]
+    default_moments = (default_state.m, default_state.V)
+    direct_moments = (direct_state.m, direct_state.V)
     for actual, expected in zip(default_moments, direct_moments):
         np.testing.assert_allclose(actual, expected, rtol=ATOL_TIGHT, atol=ATOL_TIGHT)
 
@@ -657,7 +659,7 @@ def test_repeated_fit_and_infer_reuse_compiled_steps():
 
     e_cached = _e_step._cache_size()
     m_cached = _m_step._cache_size()
-    assert e_cached - e_before <= 1
+    assert e_cached - e_before <= 2  # the cold first E-step and the warm continuation
     assert m_cached - m_before <= 1
 
     second = CVHM(
