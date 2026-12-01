@@ -37,10 +37,14 @@ READOUT_OK = 0
 NONFINITE_VARIANCE = 1
 NONFINITE_PRECISION = 2
 NONFINITE_EVIDENCE = 3
+NONFINITE_READOUT = 4
+NONFINITE_POSTERIOR = 5
 FAILURE_MESSAGES = {
     NONFINITE_VARIANCE: "Gaussian observation variance became non-positive or non-finite",
     NONFINITE_PRECISION: "ARD loading precisions became non-positive or non-finite",
     NONFINITE_EVIDENCE: "ARD evidence became non-finite",
+    NONFINITE_READOUT: "readout loadings or biases became non-finite",
+    NONFINITE_POSTERIOR: "latent posterior became non-finite",
 }
 
 #: How the readout loadings are fitted. Keep in step with :data:`DEFAULTS`.

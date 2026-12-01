@@ -20,7 +20,10 @@ Public exports live in `src/cvhmax/__init__.py`:
   - `cvi_iter` sets the fixed number of inner CVI iterations (default `20`)
   - mandatory outer convergence controls: `tol` (default `0.05`), `min_iter`
     (default `2`), and `convergence_patience` (default `2`)
-  - post-fit diagnostics: `converged_`, `n_iter_`
+  - post-fit diagnostics: `converged_`, `n_iter_`, and `history_` (per-iteration
+    readout score, convergence metric, and its components)
+  - raises `FloatingPointError` on the iteration where the posterior or the
+    fitted readout becomes non-finite
 - `CVHM.fit_transform(y, valid_y)`
 - `CVHM.infer(y, valid_y=None)` — recompute posterior using fitted readout parameters
 - `CVHM.transform(y, valid_y)` (currently not implemented)
@@ -85,8 +88,10 @@ archive format and compatibility policy.
   - `check_ard_fit(y, valid_y, n_components)` — rejects data ARD cannot be
     fitted to
   - `readout_failure(loading, params, score)` — failure code for a fitted readout,
-    evaluated inside the EM loop; `check_params(params, n_features)` validates a
-    caller-supplied readout
+    evaluated inside the EM loop; the base checks finite `C` and `d` for every
+    loading kind, plus the precisions and evidence for ARD;
+    `check_params(params, n_features)` validates a caller-supplied readout,
+    starting from finite `C` and `d`
   - `supported_loadings` — the loading kinds the readout implements
 - `Gaussian`, `Poisson`: built-in observation models
 - `Params`: container of `C`, `d`, `R`, and the fitted loading precisions

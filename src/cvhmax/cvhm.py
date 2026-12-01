@@ -7,6 +7,7 @@ from os import PathLike
 from typing import Any, NamedTuple
 
 import jax
+import numpy as np
 from jax import Array, vmap
 from jax import numpy as jnp
 from jax.scipy.linalg import block_diag
@@ -15,6 +16,7 @@ from .cvi import CVI
 from .gaussian import Gaussian
 from .readout import (
     FAILURE_MESSAGES,
+    NONFINITE_POSTERIOR,
     READOUT_OK,
     Loading,
     Params,
@@ -112,6 +114,86 @@ def _e_step(
     return z, Z, m, V
 
 
+def _relative_change(value_new: Array, value_old: Array) -> Array:
+    """Normalized change between successive readout parameters.
+
+    Uses the Frobenius norm for matrices and the 2-norm for vectors,
+    normalized by ``max(1, ||reference||)``.
+    """
+    denom = jnp.maximum(jnp.linalg.norm(value_old), 1.0)
+    return jnp.linalg.norm(value_new - value_old) / denom
+
+
+class ReadoutChange(NamedTuple):
+    """Normalized changes between successive readouts, one per compared quantity.
+
+    ``loading`` and ``log_alpha`` are compared only for ARD and are ``None``
+    otherwise.
+    """
+
+    gram: Array
+    bias: Array
+    noise: Array
+    loading: Array | None = None
+    log_alpha: Array | None = None
+
+    def largest(self) -> Array:
+        """The convergence metric: the largest of the compared changes."""
+        return jnp.max(jnp.stack([value for value in self if value is not None]))
+
+
+def readout_changes(
+    params_new: Params, params_old: Params, *, ard: bool = False
+) -> ReadoutChange:
+    """Return the normalized change of each compared readout quantity.
+
+    Ridge compares the loading Gram matrices modulo rotations, using a reduced
+    QR decomposition instead of feature-by-feature matrices. ARD also compares
+    the loadings in their current basis and log precisions: rotations change
+    the column-wise prior and hence relevance, even when the Gram is unchanged.
+
+    Parameters
+    ----------
+    params_new, params_old : Params
+        Successive readout parameters.
+    ard : bool, default=False
+        Include basis-sensitive loading and precision changes.
+
+    Returns
+    -------
+    ReadoutChange
+        Gram, bias, and noise changes, plus loading and log-precision changes
+        for ARD.
+    """
+    new, old = params_new.C, params_old.C
+    k = old.shape[1]
+    _, r = jnp.linalg.qr(jnp.concatenate((new - old, new + old), axis=1), mode="reduced")
+    diff, total = r[:, :k], r[:, k:]
+    gram_delta = 0.5 * (diff @ total.T + total @ diff.T)
+    scale = (jnp.linalg.norm(new) + jnp.linalg.norm(old)) * jnp.maximum(
+        1.0, jnp.linalg.norm(old)
+    )
+    changes = ReadoutChange(
+        gram=jnp.linalg.norm(gram_delta) / jnp.where(scale > 0, scale, 1.0),
+        bias=_relative_change(params_new.d, params_old.d),
+        noise=_relative_change(params_new.R, params_old.R),
+    )
+    if not ard:
+        return changes
+    alpha_new, alpha_old = params_new.alpha, params_old.alpha
+    if alpha_new is None or alpha_old is None:
+        raise ValueError("ARD convergence needs fitted loading precisions in both states")
+    return changes._replace(
+        loading=_relative_change(new, old),
+        log_alpha=jnp.max(jnp.abs(jnp.log(alpha_new) - jnp.log(alpha_old))),
+    )
+
+
+def readout_change(params_new: Params, params_old: Params, *, ard: bool = False) -> Array:
+    """Return the largest normalized readout change; see :func:`readout_changes`."""
+    return readout_changes(params_new, params_old, ard=ard).largest()
+
+
 @partial(jax.jit, static_argnames=("cvi", "loading", "ard_iterations"))
 def _m_step(
     params: Params,
@@ -126,17 +208,26 @@ def _m_step(
     cvi: type[CVI],
     loading: Loading,
     ard_iterations: int | None,
-) -> tuple[Params, Array, Array, Array]:
-    """Fit readout parameters for one EM iteration and evaluate diagnostics."""
+) -> tuple[Params, Array, ReadoutChange, Array]:
+    """Fit readout parameters for one EM iteration and evaluate diagnostics.
+
+    A non-finite posterior is reported before any readout failure, since it is
+    what a readout fitted against it inherits.
+    """
     settings: dict[str, Any] = {"alpha": alpha}
     if loading == "ard":
         settings["alpha_shape"] = alpha_shape
         settings["alpha_rate"] = alpha_rate
         settings["iterations"] = ard_iterations
     updated, score = cvi.solve_readout(loading, settings, params, y, valid_y, m, V)
-    metric = readout_change(updated, params, ard=(loading == "ard"))
-    failure = cvi.readout_failure(loading, updated, score).astype(jnp.int32)
-    return updated, jnp.asarray(score), metric, failure
+    changes = readout_changes(updated, params, ard=(loading == "ard"))
+    finite_posterior = jnp.all(jnp.isfinite(m)) & jnp.all(jnp.isfinite(V))
+    failure = jnp.where(
+        finite_posterior,
+        cvi.readout_failure(loading, updated, score),
+        NONFINITE_POSTERIOR,
+    ).astype(jnp.int32)
+    return updated, jnp.asarray(score), changes, failure
 
 
 def _prepare_observations(y: Array, valid_y: Array | None) -> tuple[Array, Array]:
@@ -154,60 +245,9 @@ def _prepare_observations(y: Array, valid_y: Array | None) -> tuple[Array, Array
     return jnp.where(valid_y, y, 0.0), valid_y
 
 
-def _relative_change(value_new: Array, value_old: Array) -> Array:
-    """Normalized change between successive readout parameters.
-
-    Uses the Frobenius norm for matrices and the 2-norm for vectors,
-    normalized by ``max(1, ||reference||)``.
-    """
-    denom = jnp.maximum(jnp.linalg.norm(value_old), 1.0)
-    return jnp.linalg.norm(value_new - value_old) / denom
-
-
-def readout_change(params_new: Params, params_old: Params, *, ard: bool = False) -> Array:
-    """Return the largest normalized readout change.
-
-    Ridge compares the loading Gram matrices modulo rotations, using a reduced
-    QR decomposition instead of feature-by-feature matrices. ARD also compares
-    the loadings in their current basis and log precisions: rotations change
-    the column-wise prior and hence relevance, even when the Gram is unchanged.
-
-    Parameters
-    ----------
-    params_new, params_old : Params
-        Successive readout parameters.
-    ard : bool, default=False
-        Include basis-sensitive loading and precision changes.
-
-    Returns
-    -------
-    Array
-        Largest readout or relevance change.
-    """
-    new, old = params_new.C, params_old.C
-    k = old.shape[1]
-    _, r = jnp.linalg.qr(jnp.concatenate((new - old, new + old), axis=1), mode="reduced")
-    diff, total = r[:, :k], r[:, k:]
-    gram_delta = 0.5 * (diff @ total.T + total @ diff.T)
-    scale = (jnp.linalg.norm(new) + jnp.linalg.norm(old)) * jnp.maximum(
-        1.0, jnp.linalg.norm(old)
-    )
-    delta_C = jnp.linalg.norm(gram_delta) / jnp.where(scale > 0, scale, 1.0)
-    change = jnp.maximum(
-        jnp.maximum(delta_C, _relative_change(params_new.d, params_old.d)),
-        _relative_change(params_new.R, params_old.R),
-    )
-    if ard:
-        alpha_new, alpha_old = params_new.alpha, params_old.alpha
-        if alpha_new is None or alpha_old is None:
-            raise ValueError(
-                "ARD convergence needs fitted loading precisions in both states"
-            )
-        change = jnp.maximum(change, _relative_change(new, old))
-        change = jnp.maximum(
-            change, jnp.max(jnp.abs(jnp.log(alpha_new) - jnp.log(alpha_old)))
-        )
-    return change
+def _display(value: float, spec: str) -> str:
+    """Format a progress-bar value, showing ``n/a`` when it is not finite."""
+    return format(value, spec) if math.isfinite(value) else "n/a"
 
 
 def _validated_integer(value: Any, name: str, *, minimum: int) -> int:
@@ -268,6 +308,14 @@ class CVHM:
         Posterior mean and covariance. Shapes are
         `(sequences, time, latent_dim (K))` and `(sequences, time, latent_dim (K), latent_dim (K))`
         after calling :meth:`fit`.
+    history_ : dict[str, numpy.ndarray]
+        Per-iteration diagnostics recorded by :meth:`fit`, one entry per
+        completed outer iteration: ``"score"`` (the readout score),
+        ``"change"`` (the convergence metric), and its components
+        ``"gram_change"``, ``"bias_change"``, ``"noise_change"``, plus
+        ``"loading_change"`` and ``"log_alpha_change"`` for ARD. Changes are
+        measured against the readout entering the iteration, which for the
+        first iteration is the initial one.
 
     Raises
     ------
@@ -530,13 +578,18 @@ class CVHM:
         iteration = 0
         patience = 0
         converged = False
+        history: dict[str, list[float]] = {}
         with training_progress() as pbar:
             task_id = pbar.add_task(
-                "Training", total=self.max_iter, nell=jnp.nan, nell_display="n/a"
+                "Training",
+                total=self.max_iter,
+                nell=jnp.nan,
+                nell_display="n/a",
+                change_display="n/a",
             )
             for step in range(self.max_iter):
                 _, _, m, V = self._infer_state(params, y, valid_y, context)
-                updated, score_arr, metric_arr, failure_arr = _m_step(
+                updated, score, changes, failure = _m_step(
                     params,
                     y,
                     valid_y,
@@ -549,16 +602,25 @@ class CVHM:
                     loading=self.loading,
                     ard_iterations=ard_iterations,
                 )
-                score = float(score_arr)
-                metric = float(metric_arr) if step > 0 else math.inf
-                failure = int(failure_arr)
+                score, changes, failure = jax.device_get((score, changes, failure))
+                score = float(score)
+                compared = {
+                    f"{name}_change": float(value)
+                    for name, value in changes._asdict().items()
+                    if value is not None
+                }
+                change = max(compared.values())
+                for key, value in {"score": score, "change": change, **compared}.items():
+                    history.setdefault(key, []).append(value)
 
                 iteration = step + 1
                 params = updated
+                # The first iteration has no fitted predecessor, so it never passes.
                 passing = (
-                    math.isfinite(metric)
-                    and (metric <= self.tol)
-                    and (iteration >= self.min_iter)
+                    step > 0
+                    and math.isfinite(change)
+                    and change <= self.tol
+                    and iteration >= self.min_iter
                 )
                 patience = patience + 1 if passing else 0
                 converged = passing and (patience >= self.convergence_patience)
@@ -566,19 +628,27 @@ class CVHM:
                     task_id,
                     completed=iteration,
                     nell=score,
-                    nell_display=f"{score:.3f}" if math.isfinite(score) else "n/a",
+                    nell_display=_display(score, ".3f"),
+                    change_display=_display(change, ".3g"),
                 )
-                if failure != READOUT_OK:
-                    raise FloatingPointError(FAILURE_MESSAGES[failure])
+                if int(failure) != READOUT_OK:
+                    raise FloatingPointError(
+                        f"{FAILURE_MESSAGES[int(failure)]} at iteration {iteration}"
+                    )
                 if converged:
                     break
 
         z, Z, m, V = self._infer_state(params, y, valid_y, context)
+        if not bool(jnp.all(jnp.isfinite(m)) & jnp.all(jnp.isfinite(V))):
+            raise FloatingPointError(
+                f"{FAILURE_MESSAGES[NONFINITE_POSTERIOR]} at the final readout"
+            )
         self.params = params
         self.latent = (z, Z)
         self.posterior = (m, V)
         self.converged_ = converged
         self.n_iter_ = iteration
+        self.history_ = {key: np.asarray(values) for key, values in history.items()}
         return self
 
     def get_config(self) -> dict:

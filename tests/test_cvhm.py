@@ -10,6 +10,7 @@ from cvhmax.hm import HidaMatern, sample_matern
 from cvhmax.readout import (
     NONFINITE_EVIDENCE,
     NONFINITE_PRECISION,
+    NONFINITE_READOUT,
     NONFINITE_VARIANCE,
     READOUT_OK,
     Params,
@@ -619,13 +620,15 @@ def test_progress_updates_per_iteration(monkeypatch):
 
     assert len(fake_pbar.add_task_calls) == 1
     assert fake_pbar.add_task_calls[0]["fields"]["nell_display"] == "n/a"
+    assert fake_pbar.add_task_calls[0]["fields"]["change_display"] == "n/a"
     assert [kwargs["completed"] for _, kwargs in fake_pbar.update_calls] == [1, 2, 3]
 
-    for task_id, kwargs in fake_pbar.update_calls:
+    for (task_id, kwargs), change in zip(fake_pbar.update_calls, model.history_["change"]):
         assert task_id == 123
         assert "advance" not in kwargs
         assert isinstance(kwargs["nell"], float) and np.isfinite(kwargs["nell"])
         assert kwargs["nell_display"] == f"{kwargs['nell']:.3f}"
+        assert kwargs["change_display"] == f"{change:.3g}"
 
 
 def test_repeated_fit_and_infer_reuse_compiled_steps():
@@ -676,24 +679,82 @@ def test_repeated_fit_and_infer_reuse_compiled_steps():
     assert _m_step._cache_size() == m_cached
 
 
-def test_fixed_loading_with_nonfinite_params_does_not_report_convergence():
-    """Fixed loading still runs readout_change so non-finite params never converge."""
-    y = jnp.asarray(np.random.default_rng(2).normal(size=(1, 12, 2)))
+@pytest.mark.parametrize("loading", ["ridge", "fixed"])
+def test_nonfinite_supplied_params_are_rejected(loading):
+    """Supplied loadings and biases must be finite; a fit could not recover from them."""
     params = Params(
         C=jnp.array([[0.5], [-0.5]]),
         d=jnp.array([jnp.nan, 0.0]),
         R=jnp.eye(2),
     )
-    model = CVHM(
-        n_components=1,
-        dt=1.0,
-        kernels=[HidaMatern(1.0, 1.0, 0.0, 0)],
-        params=params,
-        loading="fixed",
-        max_iter=3,
-        min_iter=1,
-        convergence_patience=1,
-        cvi_iter=0,
-    ).fit(y, random_state=0)
-    assert not model.converged_
-    assert model.n_iter_ == 3
+    with pytest.raises(ValueError, match="must be finite"):
+        CVHM(
+            n_components=1,
+            dt=1.0,
+            kernels=[HidaMatern(1.0, 1.0, 0.0, 0)],
+            params=params,
+            loading=loading,
+        )
+
+
+@pytest.mark.parametrize("readout", [Gaussian, Poisson])
+@pytest.mark.parametrize("loading", ["ridge", "fixed"])
+def test_nonfinite_readout_is_a_failure_for_every_loading_kind(readout, loading):
+    R = jnp.eye(2) if readout is Gaussian else jnp.asarray(0.0)
+    finite = Params(C=jnp.ones((2, 1)), d=jnp.zeros(2), R=R, alpha=jnp.ones(1))
+    assert int(readout.readout_failure(loading, finite, jnp.nan)) == READOUT_OK
+    nonfinite = Params(C=jnp.array([[1.0], [jnp.inf]]), d=finite.d, R=R, alpha=finite.alpha)
+    assert int(readout.readout_failure(loading, nonfinite, jnp.nan)) == NONFINITE_READOUT
+
+
+def test_nonfinite_posterior_fails_with_finite_readout():
+    """A fixed readout cannot go non-finite, so the posterior is checked itself."""
+
+    class PoisonedGaussian(Gaussian):
+        @classmethod
+        def initialize_info(cls, params, y, valid_y):
+            j, J = Gaussian.initialize_info(params, y, valid_y)
+            return j.at[0, 0].set(jnp.nan), J
+
+    y = jnp.asarray(np.random.default_rng(3).normal(size=(1, 12, 2)))
+    params = Params(C=jnp.array([[0.5], [-0.5]]), d=jnp.zeros(2), R=jnp.eye(2))
+    try:
+        model = CVHM(
+            n_components=1,
+            dt=1.0,
+            kernels=[HidaMatern(1.0, 1.0, 0.0, 0)],
+            params=params,
+            observation="PoisonedGaussian",
+            loading="fixed",
+            max_iter=3,
+            cvi_iter=0,
+        )
+        with pytest.raises(FloatingPointError, match="posterior became non-finite at iteration 1"):
+            model.fit(y, random_state=0)
+    finally:
+        CVI.registry.pop("PoisonedGaussian", None)
+
+
+def test_history_records_every_iteration_and_its_components():
+    rng = np.random.default_rng(4)
+    y = jnp.asarray(rng.poisson(3.0, size=(2, 16, 3)).astype(float))
+    kernels = [HidaMatern(1.0, 1.0, 0.0, 0) for _ in range(2)]
+    base = {"score", "change", "gram_change", "bias_change", "noise_change"}
+
+    ridge = CVHM(2, 1.0, kernels, observation="Poisson", loading="ridge",
+                 cvi_iter=2, max_iter=4, min_iter=4).fit(y, random_state=0)
+    assert set(ridge.history_) == base
+    assert all(len(values) == ridge.n_iter_ for values in ridge.history_.values())
+    components = np.stack([ridge.history_[key] for key in base - {"score", "change"}])
+    np.testing.assert_array_equal(ridge.history_["change"], components.max(axis=0))
+
+    ard = CVHM(2, 1.0, kernels, observation="Poisson", loading="ard",
+               loading_config={"iterations": 2}, cvi_iter=2, max_iter=2,
+               min_iter=2).fit(y, random_state=0)
+    assert set(ard.history_) == base | {"loading_change", "log_alpha_change"}
+
+    fixed = CVHM(2, 1.0, kernels, observation="Poisson", params=ridge.params,
+                 loading="fixed", cvi_iter=2, max_iter=3, min_iter=1,
+                 convergence_patience=1).fit(y, random_state=0)
+    np.testing.assert_array_equal(fixed.history_["change"], 0.0)
+    assert fixed.converged_ and fixed.n_iter_ == 2

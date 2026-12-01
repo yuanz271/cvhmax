@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- `CVHM.history_`: per-iteration readout score, convergence metric, and each
+  compared change (`gram_change`, `bias_change`, `noise_change`, and for ARD
+  `loading_change` and `log_alpha_change`). The progress bar also shows the
+  metric as `Change`.
+
+### Changed
+
+- `fit` stops with `FloatingPointError`, naming the iteration, as soon as the
+  posterior or the fitted loadings and biases become non-finite, for every
+  loading kind. Before, a ridge or fixed fit that went non-finite ran to
+  `max_iter` and returned a non-finite posterior.
+- Supplied `params` must have finite `C` and `d`; `CVI.check_params` checks it.
+
 ## 0.6.2
 
 ### Changed

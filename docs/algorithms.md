@@ -75,9 +75,16 @@ iterations. The first iteration is always unconditional because no previous
 posterior exists for comparison. Non-finite metrics never pass. If the cap is
 reached first, the fit is marked non-converged.
 
-The diagnostics are available after fitting as `model.converged_` and
-`model.n_iter_`. There is no fixed-iteration mode that disables convergence
-detection.
+The diagnostics are available after fitting as `model.converged_`,
+`model.n_iter_`, and `model.history_`, which records per iteration the readout
+score, the metric, and each compared change (`gram_change`, `bias_change`,
+`noise_change`, and for ARD `loading_change` and `log_alpha_change`). There is
+no fixed-iteration mode that disables convergence detection.
+
+Every iteration also checks the posterior moments and the fitted loadings and
+biases for finiteness, whatever the loading kind, and stops with
+`FloatingPointError` naming the iteration; the posterior of the final readout
+is checked the same way. Supplied `params` must have finite `C` and `d`.
 
 The forward-filter warm-up provides sequentially coherent initial
 pseudo-observations — each time step's starting point incorporates causal

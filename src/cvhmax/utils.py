@@ -309,7 +309,10 @@ def latent_mask(latent_spec):
 
 
 def training_progress():
-    """Create a rich progress bar displaying the readout score.
+    """Create a rich progress bar displaying the readout score and change.
+
+    The task fields ``nell_display`` and ``change_display`` hold the formatted
+    readout score and convergence metric of the last completed iteration.
 
     Returns
     -------
@@ -329,6 +332,9 @@ def training_progress():
         TextColumn("•"),
         "Readout score",
         TextColumn("{task.fields[nell_display]}"),
+        TextColumn("•"),
+        "Change",
+        TextColumn("{task.fields[change_display]}"),
     )
 
 

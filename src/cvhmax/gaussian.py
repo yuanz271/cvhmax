@@ -135,7 +135,8 @@ class Gaussian(CVI):
     @classmethod
     @override
     def check_params(cls, params: Params, n_features: int) -> None:
-        """Validate a caller-supplied diagonal observation covariance."""
+        """Validate a caller-supplied readout, including its diagonal covariance."""
+        super().check_params(params, n_features)
         R = jnp.asarray(params.R)
         if R.shape != (n_features, n_features):
             raise ValueError("Gaussian R must have shape (features, features)")
