@@ -300,6 +300,7 @@ class CVHM:
         if not math.isfinite(tol) or tol <= 0:
             raise ValueError(f"tol must be finite and strictly positive, got {self.tol!r}")
         self.tol = tol
+        self.lr = float(self.lr)
         self.max_iter = _validated_integer(self.max_iter, "max_iter", minimum=1)
         self.cvi_iter = _validated_integer(self.cvi_iter, "cvi_iter", minimum=0)
         self.min_iter = _validated_integer(self.min_iter, "min_iter", minimum=1)
@@ -445,7 +446,7 @@ class CVHM:
     def _infer_state(self, params, y, valid_y, context):
         """Infer SDE information and projected GP moments for fixed readout."""
         return _e_step(
-            params, y, valid_y, context, self.cvi_iter, self.lr, cvi=self.cvi
+            params, y, valid_y, context, self.cvi_iter, float(self.lr), cvi=self.cvi
         )
 
     def fit(self, y: Array, valid_y: Array | None = None, *, random_state=None):
@@ -535,30 +536,22 @@ class CVHM:
             )
             for step in range(self.max_iter):
                 _, _, m, V = self._infer_state(params, y, valid_y, context)
-                if self.loading == "fixed":
-                    updated = params
-                    score = float("nan")
-                    metric = 0.0 if step > 0 else math.inf
-                    failure = int(
-                        self.cvi.readout_failure(self.loading, updated, jnp.nan)
-                    )
-                else:
-                    updated, score_arr, metric_arr, failure_arr = _m_step(
-                        params,
-                        y,
-                        valid_y,
-                        m,
-                        V,
-                        alpha_arg,
-                        alpha_shape,
-                        alpha_rate,
-                        cvi=self.cvi,
-                        loading=self.loading,
-                        ard_iterations=ard_iterations,
-                    )
-                    score = float(score_arr)
-                    metric = float(metric_arr) if step > 0 else math.inf
-                    failure = int(failure_arr)
+                updated, score_arr, metric_arr, failure_arr = _m_step(
+                    params,
+                    y,
+                    valid_y,
+                    m,
+                    V,
+                    alpha_arg,
+                    alpha_shape,
+                    alpha_rate,
+                    cvi=self.cvi,
+                    loading=self.loading,
+                    ard_iterations=ard_iterations,
+                )
+                score = float(score_arr)
+                metric = float(metric_arr) if step > 0 else math.inf
+                failure = int(failure_arr)
 
                 iteration = step + 1
                 params = updated

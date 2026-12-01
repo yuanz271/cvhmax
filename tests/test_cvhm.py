@@ -328,17 +328,26 @@ def test_readout_change_detects_a_change_across_features():
     assert float(readout_change(new, old)) > 0.3
 
 
-def test_ard_fit_does_not_converge_while_precisions_change(monkeypatch):
-    def changing_precision(cls, loading, settings, params, y, valid_y, m, V):
-        return Params(C=params.C, d=params.d, R=params.R, alpha=2 * params.alpha), jnp.array(0.0)
+def test_ard_fit_does_not_converge_while_precisions_change():
+    class ChangingPrecisionGaussian(Gaussian):
+        @classmethod
+        def solve_readout(cls, loading, settings, params, y, valid_y, m, V):
+            return (
+                Params(C=params.C, d=params.d, R=params.R, alpha=2 * params.alpha),
+                jnp.array(0.0),
+            )
 
-    monkeypatch.setattr(Gaussian, "solve_readout", classmethod(changing_precision))
     params = Params(C=jnp.array([[0.2], [0.4]]), d=jnp.zeros(2),
                     R=jnp.eye(2), alpha=jnp.ones(1))
     kernel = HidaMatern(1.0, 1.0, 0.0, 0)
-    model = CVHM(1, 1.0, [kernel], params=params, loading="ard",
-                 max_iter=4, min_iter=1, convergence_patience=1, cvi_iter=0)
-    model.fit(jnp.asarray(np.random.default_rng(8).normal(size=(8, 2))), random_state=0)
+    try:
+        model = CVHM(
+            1, 1.0, [kernel], params=params, observation="ChangingPrecisionGaussian",
+            loading="ard", max_iter=4, min_iter=1, convergence_patience=1, cvi_iter=0,
+        )
+        model.fit(jnp.asarray(np.random.default_rng(8).normal(size=(8, 2))), random_state=0)
+    finally:
+        CVI.registry.pop("ChangingPrecisionGaussian", None)
     assert model.n_iter_ == 4
     assert not model.converged_
     np.testing.assert_allclose(model.params.alpha, [16.0])
@@ -638,7 +647,7 @@ def test_repeated_fit_and_infer_reuse_compiled_steps():
         loading="ridge",
         loading_config={"alpha": 0.1},
         cvi_iter=1,
-        lr=1.0,
+        lr=1,
         max_iter=3,
         min_iter=3,
     ).fit(y, random_state=0)
@@ -665,3 +674,26 @@ def test_repeated_fit_and_infer_reuse_compiled_steps():
 
     assert _e_step._cache_size() == e_cached
     assert _m_step._cache_size() == m_cached
+
+
+def test_fixed_loading_with_nonfinite_params_does_not_report_convergence():
+    """Fixed loading still runs readout_change so non-finite params never converge."""
+    y = jnp.asarray(np.random.default_rng(2).normal(size=(1, 12, 2)))
+    params = Params(
+        C=jnp.array([[0.5], [-0.5]]),
+        d=jnp.array([jnp.nan, 0.0]),
+        R=jnp.eye(2),
+    )
+    model = CVHM(
+        n_components=1,
+        dt=1.0,
+        kernels=[HidaMatern(1.0, 1.0, 0.0, 0)],
+        params=params,
+        loading="fixed",
+        max_iter=3,
+        min_iter=1,
+        convergence_patience=1,
+        cvi_iter=0,
+    ).fit(y, random_state=0)
+    assert not model.converged_
+    assert model.n_iter_ == 3
