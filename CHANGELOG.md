@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.3
+
 ### Added
 
 - `CVHM.history_`: per-iteration readout score, convergence metric, each
@@ -22,7 +24,6 @@
   steps exit well before the cap while damped updates avoid undamped
   oscillations on stiffer Poisson readouts). Poisson fit results change;
   Gaussian results are unchanged.
-
 - During EM, each E-step after the first continues from the previous E-step's
   pseudo-observations and posterior instead of restarting from
   `initialize_info`. The final posterior still starts afresh, like `infer`, so
