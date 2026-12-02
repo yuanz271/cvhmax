@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.4
+
 ### Fixed
 
 - Pinned full IEEE-754 matmul precision (`jax.default_matmul_precision("highest")`)
