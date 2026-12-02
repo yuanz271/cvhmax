@@ -782,6 +782,10 @@ def test_cvi_early_stopping_and_infer_overrides():
     mask = jnp.ones(y.shape, dtype=bool)
     params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.asarray(0.0))
 
+    # Default GPU float32 uses TF32 (~1e-3 matmul rounding), so keep the fp32
+    # test threshold above the TF32 noise floor.
+    inner_tol = 1e-3 if X64_ENABLED else 1e-2
+    check_tol = 1e-2 if X64_ENABLED else 5e-2
     model = CVHM(
         n_components=n_latents,
         dt=dt,
@@ -789,7 +793,7 @@ def test_cvi_early_stopping_and_infer_overrides():
         params=params,
         observation="Poisson",
         cvi_iter=40,
-        cvi_tol=1e-3,
+        cvi_tol=inner_tol,
     )
     ctx = model._inference_context(1)
     _, _, stopped, steps, delta = model._infer_state(params, y, mask, ctx)
@@ -797,10 +801,10 @@ def test_cvi_early_stopping_and_infer_overrides():
         params, y, mask, ctx, cvi_tol=0.0
     )
     assert 1 <= int(steps) < 40
-    assert float(delta) <= 1e-3
+    assert float(delta) <= inner_tol
     assert int(steps) < int(full_steps)
-    np.testing.assert_allclose(stopped.m, full.m, rtol=1e-2, atol=1e-2)
-    np.testing.assert_allclose(stopped.V, full.V, rtol=1e-2, atol=1e-2)
+    np.testing.assert_allclose(stopped.m, full.m, rtol=check_tol, atol=check_tol)
+    np.testing.assert_allclose(stopped.V, full.V, rtol=check_tol, atol=check_tol)
 
     # Conjugate Gaussian settles in one check with zero change.
     g_params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.eye(n_features))
@@ -824,9 +828,55 @@ def test_cvi_early_stopping_and_infer_overrides():
         model.infer(y, max_iter=5, tol=0.0, lr=0.5), explicit.infer(y)
     ):
         np.testing.assert_allclose(actual, expected, rtol=ATOL_TIGHT, atol=ATOL_TIGHT)
-    assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, 1e-3, 0.5)
+    assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, inner_tol, 0.5)
 
     # Fresh-start warm-up obeys lr (visible with zero subsequent CVI iterations).
     undamped_warmup = model.infer(y, max_iter=0, lr=1.0)[0]
     damped_warmup = model.infer(y, max_iter=0, lr=0.2)[0]
     assert not np.allclose(undamped_warmup, damped_warmup)
+
+
+@pytest.mark.parametrize("bad_lr", [0.0, -0.5, float("nan"), float("inf")])
+def test_invalid_lr_is_rejected_at_construction_and_in_infer(bad_lr):
+    kernel = HidaMatern(order=0)
+    with pytest.raises(ValueError, match="lr must be finite and strictly positive"):
+        CVHM(1, 1.0, [kernel], lr=bad_lr)
+
+    params = Params(C=jnp.ones((2, 1)), d=jnp.zeros(2), R=jnp.eye(2))
+    model = CVHM(1, 1.0, [kernel], params=params)
+    with pytest.raises(ValueError, match="lr must be finite and strictly positive"):
+        model.infer(jnp.zeros((1, 4, 2)), lr=bad_lr)
+
+
+def test_nan_component_in_readout_change_prevents_convergence():
+    """A NaN in a later change component (e.g. R) must propagate to history_['change']."""
+
+    class NaNNoiseReadout(Poisson):
+        @classmethod
+        def solve_readout(cls, loading, settings, params, y, valid_y, m, V):
+            return (
+                Params(C=params.C, d=params.d, R=jnp.asarray(jnp.nan), alpha=params.alpha),
+                jnp.asarray(0.0),
+            )
+
+    y = jnp.asarray(np.random.default_rng(11).poisson(2.0, size=(1, 10, 2)).astype(float))
+    params = Params(C=jnp.array([[0.3], [-0.3]]), d=jnp.zeros(2), R=jnp.asarray(0.0))
+    try:
+        model = CVHM(
+            1,
+            1.0,
+            [HidaMatern(order=0)],
+            params=params,
+            observation="NaNNoiseReadout",
+            loading="ridge",
+            max_iter=3,
+            min_iter=1,
+            convergence_patience=1,
+            cvi_iter=0,
+        ).fit(y, random_state=0)
+    finally:
+        CVI.registry.pop("NaNNoiseReadout", None)
+
+    assert not model.converged_
+    assert model.n_iter_ == 3
+    assert np.all(np.isnan(model.history_["change"]))

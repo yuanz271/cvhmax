@@ -31,8 +31,7 @@
   while the continued fit decreased its readout score monotonically and stopped
   after 17. Poisson results change; Gaussian results are unchanged.
 - The fresh-start forward-filter warm-up now uses the configured `lr` instead
-  of hardcoded `1.0`, so damping applies from the first update when `lr < 1`
-  (unchanged at the default `lr = 1.0`).
+  of hardcoded `1.0`, so damping applies from the first update.
 - `Gaussian.update_pseudo` returns the exact information for the current
   readout instead of its input, as continued E-steps require.
 - `fit` stops with `FloatingPointError`, naming the iteration, as soon as the

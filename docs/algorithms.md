@@ -99,8 +99,9 @@ reached first, the fit is marked non-converged.
 
 The diagnostics are available after fitting as `model.converged_`,
 `model.n_iter_`, and `model.history_`, which records per iteration the readout
-score, the metric, and each compared change (`gram_change`, `bias_change`,
-`noise_change`, and for ARD `loading_change` and `log_alpha_change`). There is
+score, the metric, each compared change (`gram_change`, `bias_change`,
+`noise_change`, and for ARD `loading_change` and `log_alpha_change`), and the
+inner E-step diagnostics (`cvi_iter` and `cvi_change`). There is
 no fixed-iteration mode that disables convergence detection.
 
 Every iteration also checks the posterior moments and the fitted loadings and

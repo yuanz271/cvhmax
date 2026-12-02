@@ -423,7 +423,10 @@ class CVHM:
                 f"cvi_tol must be finite and non-negative, got {self.cvi_tol!r}"
             )
         self.cvi_tol = cvi_tol
-        self.lr = float(self.lr)
+        lr = float(self.lr)
+        if not math.isfinite(lr) or lr <= 0:
+            raise ValueError(f"lr must be finite and strictly positive, got {self.lr!r}")
+        self.lr = lr
         self.max_iter = _validated_integer(self.max_iter, "max_iter", minimum=1)
         self.cvi_iter = _validated_integer(self.cvi_iter, "cvi_iter", minimum=0)
         self.min_iter = _validated_integer(self.min_iter, "min_iter", minimum=1)
@@ -709,7 +712,8 @@ class CVHM:
                     for name, value in changes._asdict().items()
                     if value is not None
                 }
-                change = max(compared.values())
+                # Propagate NaN (Python's built-in max ignores NaN after a finite element).
+                change = float(np.max(list(compared.values())))
                 entries: dict[str, float | int] = {
                     "score": score,
                     "change": change,
@@ -892,7 +896,7 @@ class CVHM:
         RuntimeError
             If the model has no fitted readout parameters.
         ValueError
-            If ``max_iter`` or ``tol`` is invalid.
+            If ``max_iter``, ``tol``, or ``lr`` is invalid.
         """
         if self.params is None:
             raise RuntimeError("Cannot infer with an unfitted model")
@@ -905,6 +909,8 @@ class CVHM:
         if not math.isfinite(inner_tol) or inner_tol < 0:
             raise ValueError(f"tol must be finite and non-negative, got {tol!r}")
         step_lr = self.lr if lr is None else float(lr)
+        if not math.isfinite(step_lr) or step_lr <= 0:
+            raise ValueError(f"lr must be finite and strictly positive, got {lr!r}")
         y, valid_y = _prepare_observations(y, valid_y)
         self.cvi.check_params(self.params, y.shape[-1])
         context = self._inference_context(y.shape[0])
