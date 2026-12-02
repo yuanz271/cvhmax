@@ -38,6 +38,10 @@
   posterior or the fitted loadings and biases become non-finite, for every
   loading kind. Before, a ridge or fixed fit that went non-finite ran to
   `max_iter` and returned a non-finite posterior.
+- Extracted pure jitted inference steps (`_e_step`, `_m_step`, `lift`,
+  `project`, `sde2gp`) into `cvhmax.inference` (package-root exports
+  `from cvhmax import lift, project` are unchanged) and moved `ReadoutChange` /
+  `readout_change` into `cvhmax.readout` next to `Params`.
 - Supplied `params` must have finite `C` and `d`; `CVI.check_params` checks it.
 
 ## 0.6.2

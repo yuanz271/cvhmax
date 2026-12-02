@@ -97,8 +97,9 @@ export XLA_FLAGS=--xla_force_host_platform_device_count=1  # CPU-only / debuggin
 | Task | Location | Notes |
 |------|----------|-------|
 | Add new observation model | `src/cvhmax/<name>.py` | Subclass `CVI` (`cvi.py`); registry via `__init_subclass__`; see `gaussian.py`, `poisson.py` |
-| Adjust loading fits (ridge / ARD) | `src/cvhmax/readout.py` | Pure functions; observation models pick the fit per loading kind |
-| Adjust EM loop / training | `src/cvhmax/cvhm.py` | `CVHM.fit()`, `em_step` |
+| Adjust loading fits & change metrics | `src/cvhmax/readout.py` | Pure functions; observation models pick the fit per loading kind |
+| Adjust E/M steps & state projections | `src/cvhmax/inference.py` | Jitted `_e_step`, `_m_step`, `lift`, `project`, `sde2gp` |
+| Adjust EM orchestration / model API | `src/cvhmax/cvhm.py` | `CVHM.fit()`, `CVHM.infer()`, config |
 | Filtering logic | `src/cvhmax/filtering.py` | `information_filter_step`, `bifilter` |
 | Kernel / dynamics blocks | `src/cvhmax/hm.py` | `Af/Qf/Ab/Qb`, `K(tau)` |
 | Hyperparameter fitting | `src/cvhmax/hp.py` | `whittle()` |

@@ -20,7 +20,8 @@ from cvhmax.poisson import (
     poisson_cvi_step_stats_latent,
     poisson_readout_objective,
 )
-from cvhmax.cvhm import CVHM, lift, project
+from cvhmax.cvhm import CVHM
+from cvhmax.inference import lift, project
 from cvhmax.hm import HidaMatern
 from cvhmax.utils import pad_sequences
 

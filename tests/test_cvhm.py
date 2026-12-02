@@ -2,9 +2,10 @@ import numpy as np
 import pytest
 from jax import numpy as jnp
 
-from cvhmax.cvhm import CVHM, lift, project, readout_change, sde2gp
+from cvhmax.cvhm import CVHM
 from cvhmax.cvi import CVI
 from cvhmax.gaussian import Gaussian
+from cvhmax.inference import lift, project, sde2gp
 from cvhmax.poisson import MAX_LOGRATE, Poisson
 from cvhmax.hm import HidaMatern, sample_matern
 from cvhmax.readout import (
@@ -14,6 +15,7 @@ from cvhmax.readout import (
     NONFINITE_VARIANCE,
     READOUT_OK,
     Params,
+    readout_change,
 )
 from cvhmax.utils import real_repr
 
@@ -636,7 +638,7 @@ def test_progress_updates_per_iteration(monkeypatch):
 
 def test_repeated_fit_and_infer_reuse_compiled_steps():
     """Refitting with changed hyperparameters and calling infer() do not recompile."""
-    from cvhmax.cvhm import _e_step, _m_step
+    from cvhmax.inference import _e_step, _m_step
 
     rng = np.random.default_rng(1)
     y = jnp.asarray(rng.standard_normal((2, 20, 4)))
@@ -796,22 +798,20 @@ def test_cvi_early_stopping_and_infer_overrides():
         cvi_tol=inner_tol,
     )
     ctx = model._inference_context(1)
-    _, _, stopped, steps, delta = model._infer_state(params, y, mask, ctx)
-    _, _, full, full_steps, _ = model._infer_state(
-        params, y, mask, ctx, cvi_tol=0.0
-    )
-    assert 1 <= int(steps) < 40
-    assert float(delta) <= inner_tol
-    assert int(steps) < int(full_steps)
-    np.testing.assert_allclose(stopped.m, full.m, rtol=check_tol, atol=check_tol)
-    np.testing.assert_allclose(stopped.V, full.V, rtol=check_tol, atol=check_tol)
+    stopped = model._infer_state(params, y, mask, ctx)
+    full = model._infer_state(params, y, mask, ctx, cvi_tol=0.0)
+    assert 1 <= int(stopped.steps) < 40
+    assert float(stopped.change) <= inner_tol
+    assert int(stopped.steps) < int(full.steps)
+    np.testing.assert_allclose(stopped.state.m, full.state.m, rtol=check_tol, atol=check_tol)
+    np.testing.assert_allclose(stopped.state.V, full.state.V, rtol=check_tol, atol=check_tol)
 
     # Conjugate Gaussian settles in one check with zero change.
     g_params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.eye(n_features))
     g_model = CVHM(n_latents, dt, [kernel] * n_latents, params=g_params, cvi_iter=20)
-    _, _, _, g_steps, g_delta = g_model._infer_state(g_params, y, mask, ctx)
-    assert int(g_steps) == 1
-    assert float(g_delta) == 0.0
+    g_result = g_model._infer_state(g_params, y, mask, ctx)
+    assert int(g_result.steps) == 1
+    assert float(g_result.change) == 0.0
 
     # infer() per-call overrides do not mutate the model and match an explicit model.
     explicit = CVHM(

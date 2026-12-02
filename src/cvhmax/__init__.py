@@ -1,9 +1,10 @@
 from ._version import __version__, __version_tuple__  # noqa: F401
-from .cvhm import CVHM, lift, project
+from .cvhm import CVHM
 from .cvi import CVI
 from .gaussian import Gaussian
 from .poisson import Poisson
 from .hm import HidaMatern, Ks, make_Ks
+from .inference import lift, project
 from .readout import Params
 from .utils import pad_sequences, unpad_sequences
 

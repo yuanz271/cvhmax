@@ -2,21 +2,28 @@ import math
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from functools import partial
 from os import PathLike
-from typing import Any, NamedTuple
+from typing import Any
 
 import jax
 import numpy as np
-from jax import Array, vmap
+from jax import Array
 from jax import numpy as jnp
-from jax.scipy.linalg import block_diag
 
 from .cvi import CVI
 from .gaussian import Gaussian
+from .hm import _dynamics_from_covariances
+from .inference import (
+    _assemble_dynamics_matrices,
+    _e_step,
+    _EStepResult,
+    _InferenceContext,
+    _invert_dynamics_noises,
+    _m_step,
+    _ScaledDynamics,
+)
 from .readout import (
     FAILURE_MESSAGES,
-    NONFINITE_POSTERIOR,
     READOUT_OK,
     Loading,
     Params,
@@ -25,266 +32,7 @@ from .readout import (
     resolve_alpha,
 )
 from .serialization import portable_config
-from .filtering import bifilter, information_filter
-from .hm import _dynamics_from_covariances
-from .utils import cho_inv, real_repr, symm, training_progress
-
-
-class _ScaledDynamics(NamedTuple):
-    """Correlation-scaled state-space quantities for one kernel."""
-
-    stationary: Array
-    forward: Array
-    forward_noise: Array
-    backward: Array
-    backward_noise: Array
-
-
-class _InferenceContext(NamedTuple):
-    Af: Array
-    Pf: Array
-    Ab: Array
-    Pb: Array
-    z0: Array
-    Z0: Array
-    M: Array
-
-
-@jax.jit
-def _assemble_dynamics_matrices(
-    forwards: tuple[Array, ...],
-    forward_noises: tuple[Array, ...],
-    backwards: tuple[Array, ...],
-    backward_noises: tuple[Array, ...],
-    stationaries: tuple[Array, ...],
-) -> tuple[Array, Array, Array, Array, Array]:
-    """Assemble real block-diagonal dynamics matrices from per-kernel blocks."""
-    Af = real_repr(block_diag(*forwards))
-    Qf = symm(real_repr(block_diag(*forward_noises)))
-    Ab = real_repr(block_diag(*backwards))
-    Qb = symm(real_repr(block_diag(*backward_noises)))
-    Q0 = symm(real_repr(block_diag(*stationaries)))
-    return Af, Qf, Ab, Qb, Q0
-
-
-@jax.jit
-def _invert_dynamics_noises(
-    Qf: Array, Qb: Array, Q0: Array
-) -> tuple[Array, Array, Array]:
-    """Invert forward, backward, and stationary state-space covariances."""
-    return cho_inv(Qf), cho_inv(Qb), cho_inv(Q0)
-
-
-class _EStepState(NamedTuple):
-    """Where an E-step ended: latent pseudo-observations and the posterior they give."""
-
-    j: Array
-    J: Array
-    m: Array
-    V: Array
-
-
-def _posterior_change(
-    m_new: Array, V_new: Array, m_old: Array, V_old: Array
-) -> Array:
-    """Largest per-time relative change across posterior means and covariances."""
-    mean_change = jnp.linalg.norm(m_new - m_old, axis=-1) / jnp.maximum(
-        1.0, jnp.linalg.norm(m_old, axis=-1)
-    )
-    cov_change = jnp.linalg.norm(V_new - V_old, axis=(-2, -1)) / jnp.maximum(
-        1.0, jnp.linalg.norm(V_old, axis=(-2, -1))
-    )
-    return jnp.maximum(jnp.max(mean_change), jnp.max(cov_change))
-
-
-@partial(jax.jit, static_argnames=("cvi",))
-def _e_step(
-    params: Any,
-    y: Array,
-    valid_y: Array,
-    context: _InferenceContext,
-    cvi_iter: int,
-    cvi_tol: float,
-    lr: float,
-    start: _EStepState | None,
-    *,
-    cvi: type[CVI],
-) -> tuple[Array, Array, _EStepState, Array, Array]:
-    """Infer SDE information and projected GP moments for fixed readout.
-
-    Runs up to ``cvi_iter`` inner CVI updates, stopping early once the largest
-    per-time relative change in posterior mean and covariance falls to or below
-    ``cvi_tol`` (or becomes non-finite).
-
-    With ``start``, the CVI iterations continue from where the previous E-step
-    ended: the pseudo-observations are first updated under ``params`` at the
-    previous posterior. Without it, the iterations begin from the observation
-    model's initial pseudo-observations, propagated through one forward filter.
-    """
-    Af, Pf, Ab, Pb, z0, Z0, M = context
-    smooth_batch = vmap(
-        lambda jk, Jk, zk0, Zk0: bifilter(jk, Jk, zk0, Zk0, Af, Pf, Ab, Pb)
-    )
-    if start is None:
-        jl, Jl = vmap(cvi.initialize_info, in_axes=(None, 0, 0))(params, y, valid_y)
-        fwd_batch = vmap(
-            lambda jk, Jk, zk0, Zk0: information_filter((zk0, Zk0), (jk, Jk), Af, Pf)
-        )
-        j, J = lift(jl, Jl, M)
-        zp, Zp, _, _ = fwd_batch(j, J, z0, Z0)
-        m, V = project(zp, Zp, M)
-        jl, Jl = cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, lr)
-    else:
-        jl, Jl = cvi.update_pseudo(
-            params, y, valid_y, start.m, start.V, start.j, start.J, lr
-        )
-
-    j, J = lift(jl, Jl, M)
-    z, Z = smooth_batch(j, J, z0, Z0)
-    m, V = project(z, Z, M)
-
-    init_carry = (
-        jnp.asarray(0, dtype=jnp.int32),
-        jl,
-        Jl,
-        z,
-        Z,
-        m,
-        V,
-        jnp.asarray(jnp.inf, dtype=m.dtype),
-    )
-
-    def cond(carry):
-        it, _, _, _, _, _, _, delta = carry
-        return (it < cvi_iter) & ((it == 0) | ((delta > cvi_tol) & jnp.isfinite(delta)))
-
-    def body(carry):
-        it, jl, Jl, _, _, m_prev, V_prev, _ = carry
-        njl, nJl = cvi.update_pseudo(params, y, valid_y, m_prev, V_prev, jl, Jl, lr)
-        j, J = lift(njl, nJl, M)
-        z, Z = smooth_batch(j, J, z0, Z0)
-        m, V = project(z, Z, M)
-        delta = _posterior_change(m, V, m_prev, V_prev)
-        return (it + 1, njl, nJl, z, Z, m, V, delta)
-
-    it, jl, Jl, z, Z, m, V, delta = jax.lax.while_loop(cond, body, init_carry)
-    return z, Z, _EStepState(jl, Jl, m, V), it, delta
-
-
-def _relative_change(value_new: Array, value_old: Array) -> Array:
-    """Normalized change between successive readout parameters.
-
-    Uses the Frobenius norm for matrices and the 2-norm for vectors,
-    normalized by ``max(1, ||reference||)``.
-    """
-    denom = jnp.maximum(jnp.linalg.norm(value_old), 1.0)
-    return jnp.linalg.norm(value_new - value_old) / denom
-
-
-class ReadoutChange(NamedTuple):
-    """Normalized changes between successive readouts, one per compared quantity.
-
-    ``loading`` and ``log_alpha`` are compared only for ARD and are ``None``
-    otherwise.
-    """
-
-    gram: Array
-    bias: Array
-    noise: Array
-    loading: Array | None = None
-    log_alpha: Array | None = None
-
-    def largest(self) -> Array:
-        """The convergence metric: the largest of the compared changes."""
-        return jnp.max(jnp.stack([value for value in self if value is not None]))
-
-
-def readout_changes(
-    params_new: Params, params_old: Params, *, ard: bool = False
-) -> ReadoutChange:
-    """Return the normalized change of each compared readout quantity.
-
-    Ridge compares the loading Gram matrices modulo rotations, using a reduced
-    QR decomposition instead of feature-by-feature matrices. ARD also compares
-    the loadings in their current basis and log precisions: rotations change
-    the column-wise prior and hence relevance, even when the Gram is unchanged.
-
-    Parameters
-    ----------
-    params_new, params_old : Params
-        Successive readout parameters.
-    ard : bool, default=False
-        Include basis-sensitive loading and precision changes.
-
-    Returns
-    -------
-    ReadoutChange
-        Gram, bias, and noise changes, plus loading and log-precision changes
-        for ARD.
-    """
-    new, old = params_new.C, params_old.C
-    k = old.shape[1]
-    _, r = jnp.linalg.qr(jnp.concatenate((new - old, new + old), axis=1), mode="reduced")
-    diff, total = r[:, :k], r[:, k:]
-    gram_delta = 0.5 * (diff @ total.T + total @ diff.T)
-    scale = (jnp.linalg.norm(new) + jnp.linalg.norm(old)) * jnp.maximum(
-        1.0, jnp.linalg.norm(old)
-    )
-    changes = ReadoutChange(
-        gram=jnp.linalg.norm(gram_delta) / jnp.where(scale > 0, scale, 1.0),
-        bias=_relative_change(params_new.d, params_old.d),
-        noise=_relative_change(params_new.R, params_old.R),
-    )
-    if not ard:
-        return changes
-    alpha_new, alpha_old = params_new.alpha, params_old.alpha
-    if alpha_new is None or alpha_old is None:
-        raise ValueError("ARD convergence needs fitted loading precisions in both states")
-    return changes._replace(
-        loading=_relative_change(new, old),
-        log_alpha=jnp.max(jnp.abs(jnp.log(alpha_new) - jnp.log(alpha_old))),
-    )
-
-
-def readout_change(params_new: Params, params_old: Params, *, ard: bool = False) -> Array:
-    """Return the largest normalized readout change; see :func:`readout_changes`."""
-    return readout_changes(params_new, params_old, ard=ard).largest()
-
-
-@partial(jax.jit, static_argnames=("cvi", "loading", "ard_iterations"))
-def _m_step(
-    params: Params,
-    y: Array,
-    valid_y: Array,
-    m: Array,
-    V: Array,
-    alpha: Array,
-    alpha_shape: float | Array | None,
-    alpha_rate: float | Array | None,
-    *,
-    cvi: type[CVI],
-    loading: Loading,
-    ard_iterations: int | None,
-) -> tuple[Params, Array, ReadoutChange, Array]:
-    """Fit readout parameters for one EM iteration and evaluate diagnostics.
-
-    A non-finite posterior is reported before any readout failure, since it is
-    what a readout fitted against it inherits.
-    """
-    settings: dict[str, Any] = {"alpha": alpha}
-    if loading == "ard":
-        settings["alpha_shape"] = alpha_shape
-        settings["alpha_rate"] = alpha_rate
-        settings["iterations"] = ard_iterations
-    updated, score = cvi.solve_readout(loading, settings, params, y, valid_y, m, V)
-    changes = readout_changes(updated, params, ard=(loading == "ard"))
-    finite_posterior = jnp.all(jnp.isfinite(m)) & jnp.all(jnp.isfinite(V))
-    failure = jnp.where(
-        finite_posterior,
-        cvi.readout_failure(loading, updated, score),
-        NONFINITE_POSTERIOR,
-    ).astype(jnp.int32)
-    return updated, jnp.asarray(score), changes, failure
+from .utils import training_progress
 
 
 def _prepare_observations(y: Array, valid_y: Array | None) -> tuple[Array, Array]:
@@ -313,6 +61,16 @@ def _validated_integer(value: Any, name: str, *, minimum: int) -> int:
     if value < minimum:
         raise ValueError(f"{name} must be >= {minimum}, got {value!r}")
     return value
+
+
+def _validated_float(value: Any, name: str, *, strict: bool) -> float:
+    """Validate and normalize a finite non-negative (or strictly positive) float."""
+    parsed = float(value)
+    bad = parsed <= 0 if strict else parsed < 0
+    if not math.isfinite(parsed) or bad:
+        bound = "strictly positive" if strict else "non-negative"
+        raise ValueError(f"{name} must be finite and {bound}, got {value!r}")
+    return parsed
 
 
 @dataclass
@@ -413,20 +171,9 @@ class CVHM:
         """Resolve the selected CVI subclass and validate fit settings."""
         self.cvi = CVI.registry[self.observation]
         self._loading_settings()  # fail at construction, not at the first fit
-        tol = float(self.tol)
-        if not math.isfinite(tol) or tol <= 0:
-            raise ValueError(f"tol must be finite and strictly positive, got {self.tol!r}")
-        self.tol = tol
-        cvi_tol = float(self.cvi_tol)
-        if not math.isfinite(cvi_tol) or cvi_tol < 0:
-            raise ValueError(
-                f"cvi_tol must be finite and non-negative, got {self.cvi_tol!r}"
-            )
-        self.cvi_tol = cvi_tol
-        lr = float(self.lr)
-        if not math.isfinite(lr) or lr <= 0:
-            raise ValueError(f"lr must be finite and strictly positive, got {self.lr!r}")
-        self.lr = lr
+        self.tol = _validated_float(self.tol, "tol", strict=True)
+        self.cvi_tol = _validated_float(self.cvi_tol, "cvi_tol", strict=False)
+        self.lr = _validated_float(self.lr, "lr", strict=True)
         self.max_iter = _validated_integer(self.max_iter, "max_iter", minimum=1)
         self.cvi_iter = _validated_integer(self.cvi_iter, "cvi_iter", minimum=0)
         self.min_iter = _validated_integer(self.min_iter, "min_iter", minimum=1)
@@ -580,7 +327,7 @@ class CVHM:
         cvi_iter: int | None = None,
         cvi_tol: float | None = None,
         lr: float | None = None,
-    ):
+    ) -> _EStepResult:
         """Infer SDE information and the E-step state for fixed readout; see `_e_step`."""
         return _e_step(
             params,
@@ -686,16 +433,19 @@ class CVHM:
             )
             state = None
             for step in range(self.max_iter):
-                _, _, state, cvi_steps, cvi_change = self._infer_state(
-                    params, y, valid_y, context, state
-                )
-                m, V = state.m, state.V
-                updated, score, changes, failure = _m_step(
+                iteration = step + 1
+                e_result = self._infer_state(params, y, valid_y, context, state)
+                state = e_result.state
+                if not bool(e_result.finite):
+                    raise FloatingPointError(
+                        f"latent posterior became non-finite at iteration {iteration}"
+                    )
+                updated, score, changes, change, failure = _m_step(
                     params,
                     y,
                     valid_y,
-                    m,
-                    V,
+                    state.m,
+                    state.V,
                     alpha_arg,
                     alpha_shape,
                     alpha_rate,
@@ -703,28 +453,21 @@ class CVHM:
                     loading=self.loading,
                     ard_iterations=ard_iterations,
                 )
-                score, changes, failure, cvi_steps, cvi_change = jax.device_get(
-                    (score, changes, failure, cvi_steps, cvi_change)
+                score, changes, change, failure, cvi_steps, cvi_change = jax.device_get(
+                    (score, changes, change, failure, e_result.steps, e_result.change)
                 )
                 score = float(score)
-                compared = {
-                    f"{name}_change": float(value)
-                    for name, value in changes._asdict().items()
-                    if value is not None
-                }
-                # Propagate NaN (Python's built-in max ignores NaN after a finite element).
-                change = float(np.max(list(compared.values())))
+                change = float(change)
                 entries: dict[str, float | int] = {
                     "score": score,
                     "change": change,
-                    **compared,
+                    **changes.as_history(),
                     "cvi_iter": int(cvi_steps),
                     "cvi_change": float(cvi_change),
                 }
                 for key, value in entries.items():
                     history.setdefault(key, []).append(value)
 
-                iteration = step + 1
                 params = updated
                 # The first iteration has no fitted predecessor, so it never passes.
                 passing = (
@@ -751,15 +494,14 @@ class CVHM:
 
         # Match infer() on the training data: start the final E-step afresh,
         # rather than carrying the warm state used during EM.
-        z, Z, state, _, _ = self._infer_state(params, y, valid_y, context)
-        m, V = state.m, state.V
-        if not bool(jnp.all(jnp.isfinite(m)) & jnp.all(jnp.isfinite(V))):
+        final = self._infer_state(params, y, valid_y, context)
+        if not bool(final.finite):
             raise FloatingPointError(
-                f"{FAILURE_MESSAGES[NONFINITE_POSTERIOR]} at the final readout"
+                "latent posterior became non-finite at the final readout"
             )
         self.params = params
-        self.latent = (z, Z)
-        self.posterior = (m, V)
+        self.latent = (final.z, final.Z)
+        self.posterior = (final.state.m, final.state.V)
         self.converged_ = converged
         self.n_iter_ = iteration
         self.history_ = {key: np.asarray(values) for key, values in history.items()}
@@ -905,16 +647,20 @@ class CVHM:
             if max_iter is None
             else _validated_integer(max_iter, "max_iter", minimum=0)
         )
-        inner_tol = self.cvi_tol if tol is None else float(tol)
-        if not math.isfinite(inner_tol) or inner_tol < 0:
-            raise ValueError(f"tol must be finite and non-negative, got {tol!r}")
-        step_lr = self.lr if lr is None else float(lr)
-        if not math.isfinite(step_lr) or step_lr <= 0:
-            raise ValueError(f"lr must be finite and strictly positive, got {lr!r}")
+        inner_tol = (
+            self.cvi_tol
+            if tol is None
+            else _validated_float(tol, "tol", strict=False)
+        )
+        step_lr = (
+            self.lr
+            if lr is None
+            else _validated_float(lr, "lr", strict=True)
+        )
         y, valid_y = _prepare_observations(y, valid_y)
         self.cvi.check_params(self.params, y.shape[-1])
         context = self._inference_context(y.shape[0])
-        _, _, state, _, _ = self._infer_state(
+        result = self._infer_state(
             self.params,
             y,
             valid_y,
@@ -923,7 +669,7 @@ class CVHM:
             cvi_tol=inner_tol,
             lr=step_lr,
         )
-        return state.m, state.V
+        return result.state.m, result.state.V
 
     def transform(self, y: Array, valid_y: Array):
         """Infer latent trajectories for new data.
@@ -970,75 +716,3 @@ class CVHM:
         """
         self.fit(y, valid_y)
         return self.posterior[0]
-
-
-def lift(j_latent: Array, J_latent: Array, M: Array) -> tuple[Array, Array]:
-    """Lift latent-space information to state-space.
-
-    Parameters
-    ----------
-    j_latent : Array
-        Information vectors in latent space, shape ``(..., latent_dim (K))``.
-    J_latent : Array
-        Information matrices in latent space,
-        shape ``(..., latent_dim (K), latent_dim (K))``.
-    M : Array
-        Selection mask shaped ``(latent_dim (K), state_dim (L))``.
-
-    Returns
-    -------
-    tuple[Array, Array]
-        Information vectors and matrices in state space with trailing
-        dimensions ``(state_dim (L),)`` and ``(state_dim (L), state_dim (L))``.
-    """
-    j = j_latent @ M
-    J = M.T @ J_latent @ M
-    return j, J
-
-
-def project(z: Array, Z: Array, M: Array) -> tuple[Array, Array]:
-    """Project state-space information posterior to latent-space moments.
-
-    Converts information-form state ``(z, Z)`` to moment-form latent
-    ``(m, V)`` by selecting the components indicated by ``M``.
-
-    Parameters
-    ----------
-    z : Array
-        Information vectors shaped ``(sequences, time, state_dim (L))``.
-    Z : Array
-        Information matrices shaped
-        ``(sequences, time, state_dim (L), state_dim (L))``.
-    M : Array
-        Selection mask shaped ``(latent_dim (K), state_dim (L))``.
-
-    Returns
-    -------
-    tuple[Array, Array]
-        Posterior means ``(sequences, time, latent_dim (K))`` and covariances
-        ``(sequences, time, latent_dim (K), latent_dim (K))`` in latent space.
-    """
-    return sde2gp(z, Z, M)
-
-
-def sde2gp(z: Array, Z: Array, M: Array) -> tuple[Array, Array]:
-    """Convert information-form SDE state into GP mean and covariance.
-
-    Parameters
-    ----------
-    z : Array
-        Information vectors shaped `(sequences, time, state_dim (L))`.
-    Z : Array
-        Information matrices shaped `(sequences, time, state_dim (L), state_dim (L))`.
-    M : Array
-        Selection mask shaped `(latent_dim (K), state_dim (L))` mapping
-        SDE state coordinates to GP components.
-
-    Returns
-    -------
-    tuple[Array, Array]
-        Posterior means and covariances induced by the mask `M`.
-    """
-    m = vmap(lambda zk, Zk: jnp.linalg.solve(Zk, zk[..., None])[..., 0] @ M.T)(z, Z)
-    V = vmap(vmap(lambda Zk: M @ cho_inv(Zk) @ M.T))(Z)
-    return m, V

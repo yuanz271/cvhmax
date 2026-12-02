@@ -26,7 +26,8 @@ from cvhmax.readout import (
     loading_settings,
     resolve_alpha,
 )
-from cvhmax.cvhm import CVHM, lift
+from cvhmax.cvhm import CVHM
+from cvhmax.inference import lift
 from cvhmax.hm import HidaMatern
 
 from .helpers import ATOL_TIGHT, RTOL_TIGHT, X64_ENABLED, sample_gp_latents

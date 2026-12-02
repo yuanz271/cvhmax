@@ -134,7 +134,7 @@ Source: `src/cvhmax/cvi.py` (base), `src/cvhmax/gaussian.py`, `src/cvhmax/poisso
 - `lift(j_latent, J_latent, M)` — latent→state information
 - `project(z, Z, M)` — state→latent posterior (delegates to `sde2gp`)
 
-Source: `src/cvhmax/cvhm.py`
+Source: `src/cvhmax/inference.py`
 
 ## Kernels
 
