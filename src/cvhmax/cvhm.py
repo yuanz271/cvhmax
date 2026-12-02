@@ -344,14 +344,14 @@ class CVHM:
     loading_config : dict or None, default=None
         Overrides for the loading kind's defaults, for example
         ``{"alpha": 0.5}`` or ``{"iterations": 20}``.
-    lr : float, default=1.0
+    lr : float, default=0.5
         Step size for CVI pseudo-observation updates, including the fresh-start
         forward-filter warm-up. Damping can reduce oscillation, but convergence
         speed and stability depend on the model; a nonzero step size does not
         change the fixed points.
     max_iter : int, default=100
         Maximum number of outer EM iterations.
-    cvi_iter : int, default=20
+    cvi_iter : int, default=50
         Maximum number of inner CVI smoothing iterations per E-step. During EM,
         each E-step after the first continues from the previous one. Inner
         iterations stop early once the posterior change falls to or below
@@ -399,10 +399,10 @@ class CVHM:
     observation: str = "Gaussian"
     loading: Loading = "ridge"
     loading_config: dict | None = None
-    lr: float = 1.0
+    lr: float = 0.5
     cvi: type[CVI] = field(init=False, default=Gaussian)
     max_iter: int = 100
-    cvi_iter: int = 20
+    cvi_iter: int = 50
     cvi_tol: float = 1e-3
     tol: float = 0.05
     min_iter: int = 2

@@ -29,9 +29,10 @@ iteration alternates between:
 2) CVI iterations: lift → bifilter → project → `update_pseudo` (repeated)
 3) Readout update: `CVI.solve_readout` in latent space
 
-The inner CVI loop runs up to `cvi_iter` iterations (default 20), stopping
-early once the largest per-time relative change across posterior means and
-covariances falls to or below `cvi_tol` (default `1e-3`). Because each E-step
+The inner CVI loop runs up to `cvi_iter` iterations (default 50) with step size
+`lr` (default `0.5`), stopping early once the largest per-time relative change
+across posterior means and covariances falls to or below `cvi_tol` (default
+`1e-3`). Because each E-step
 continues from where the previous one ended, the inner iterations accumulate
 across EM iterations rather than restarting, and converged steps exit early.
 Restarting every E-step from `initialize_info` made the readout chase

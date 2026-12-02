@@ -11,11 +11,17 @@
   `Change`.
 - Inner CVI early stopping via `CVHM.cvi_tol` (default `1e-3`): E-steps stop
   once the largest per-time relative change in posterior mean and covariance
-  falls to or below `cvi_tol`, up to `cvi_iter` (default `20`). `CVHM.infer`
+  falls to or below `cvi_tol`, up to `cvi_iter` (default `50`). `CVHM.infer`
   also accepts per-call `max_iter`, `tol`, and `lr` overrides without mutating
   the model.
 
 ### Changed
+
+- Changed default CVI step size `lr` from `1.0` to `0.5` and raised the default
+  `cvi_iter` cap from `20` to `50` (with `cvi_tol = 1e-3` early stopping, easy
+  steps exit well before the cap while damped updates avoid undamped
+  oscillations on stiffer Poisson readouts). Poisson fit results change;
+  Gaussian results are unchanged.
 
 - During EM, each E-step after the first continues from the previous E-step's
   pseudo-observations and posterior instead of restarting from

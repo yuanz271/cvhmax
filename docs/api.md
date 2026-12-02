@@ -18,8 +18,9 @@ Public exports live in `src/cvhmax/__init__.py`:
 
 - `CVHM.fit(y, valid_y=None, random_state=None)`
   - `cvi_iter` sets the maximum number of inner CVI iterations per E-step
-    (default `20`), stopping early once posterior mean and covariance change
-    falls to or below `cvi_tol` (default `1e-3`)
+    (default `50`), stopping early once posterior mean and covariance change
+    falls to or below `cvi_tol` (default `1e-3`), with CVI step size `lr`
+    (default `0.5`)
   - mandatory outer convergence controls: `tol` (default `0.05`), `min_iter`
     (default `2`), and `convergence_patience` (default `2`)
   - post-fit diagnostics: `converged_`, `n_iter_`, and `history_` (per-iteration

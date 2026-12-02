@@ -212,11 +212,12 @@ def test_default_poisson_cvi_refines_posterior():
         )
 
     default = model()
-    assert default.cvi_iter == 20
+    assert default.cvi_iter == 50
+    assert default.lr == 0.5
     context = default._inference_context(1)
     means = [
         np.asarray(m._infer_state(params, y, mask, context)[2].m)
-        for m in (model(cvi_iter=5), default, model(cvi_iter=80))
+        for m in (model(cvi_iter=5), default, model(cvi_iter=200, cvi_tol=0.0))
     ]
     reference = means[-1]
     old_error, default_error = [
@@ -823,7 +824,7 @@ def test_cvi_early_stopping_and_infer_overrides():
         model.infer(y, max_iter=5, tol=0.0, lr=0.5), explicit.infer(y)
     ):
         np.testing.assert_allclose(actual, expected, rtol=ATOL_TIGHT, atol=ATOL_TIGHT)
-    assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, 1e-3, 1.0)
+    assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, 1e-3, 0.5)
 
     # Fresh-start warm-up obeys lr (visible with zero subsequent CVI iterations).
     undamped_warmup = model.infer(y, max_iter=0, lr=1.0)[0]
