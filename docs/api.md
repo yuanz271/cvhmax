@@ -17,15 +17,20 @@ Public exports live in `src/cvhmax/__init__.py`:
 ## CVHM
 
 - `CVHM.fit(y, valid_y=None, random_state=None)`
-  - `cvi_iter` sets the fixed number of inner CVI iterations (default `20`)
+  - `cvi_iter` sets the maximum number of inner CVI iterations per E-step
+    (default `20`), stopping early once posterior mean and covariance change
+    falls to or below `cvi_tol` (default `1e-3`)
   - mandatory outer convergence controls: `tol` (default `0.05`), `min_iter`
     (default `2`), and `convergence_patience` (default `2`)
   - post-fit diagnostics: `converged_`, `n_iter_`, and `history_` (per-iteration
-    readout score, convergence metric, and its components)
+    readout score, convergence metric, its components, and inner `cvi_iter` /
+    `cvi_change`)
   - raises `FloatingPointError` on the iteration where the posterior or the
     fitted readout becomes non-finite
 - `CVHM.fit_transform(y, valid_y)`
-- `CVHM.infer(y, valid_y=None)` — recompute posterior using fitted readout parameters
+- `CVHM.infer(y, valid_y=None, *, max_iter=None, tol=None, lr=None)` —
+  recompute posterior using fitted readout parameters, optionally overriding
+  the inner CVI budget, tolerance, or step size for that call
 - `CVHM.transform(y, valid_y)` (currently not implemented)
 - `CVHM.get_config()` — return JSON-compatible configuration dict
 - `CVHM.from_config(config)` — classmethod reconstructing CVHM from configuration

@@ -675,6 +675,7 @@ def test_repeated_fit_and_infer_reuse_compiled_steps():
         min_iter=4,
     ).fit(y, random_state=1)
     second.infer(y)
+    second.infer(y, max_iter=10, tol=1e-4, lr=0.5)
     first.infer(y)
 
     assert _e_step._cache_size() == e_cached
@@ -741,14 +742,20 @@ def test_history_records_every_iteration_and_its_components():
     rng = np.random.default_rng(4)
     y = jnp.asarray(rng.poisson(3.0, size=(2, 16, 3)).astype(float))
     kernels = [HidaMatern(1.0, 1.0, 0.0, 0) for _ in range(2)]
-    base = {"score", "change", "gram_change", "bias_change", "noise_change"}
+    base = {
+        "score", "change", "gram_change", "bias_change", "noise_change",
+        "cvi_iter", "cvi_change",
+    }
 
     ridge = CVHM(2, 1.0, kernels, observation="Poisson", loading="ridge",
                  cvi_iter=2, max_iter=4, min_iter=4).fit(y, random_state=0)
     assert set(ridge.history_) == base
     assert all(len(values) == ridge.n_iter_ for values in ridge.history_.values())
-    components = np.stack([ridge.history_[key] for key in base - {"score", "change"}])
+    compared = ("gram_change", "bias_change", "noise_change")
+    components = np.stack([ridge.history_[key] for key in compared])
     np.testing.assert_array_equal(ridge.history_["change"], components.max(axis=0))
+    assert np.all((ridge.history_["cvi_iter"] >= 1) & (ridge.history_["cvi_iter"] <= 2))
+    assert np.all(np.isfinite(ridge.history_["cvi_change"]))
 
     ard = CVHM(2, 1.0, kernels, observation="Poisson", loading="ard",
                loading_config={"iterations": 2}, cvi_iter=2, max_iter=2,
@@ -760,3 +767,60 @@ def test_history_records_every_iteration_and_its_components():
                  convergence_patience=1).fit(y, random_state=0)
     np.testing.assert_array_equal(fixed.history_["change"], 0.0)
     assert fixed.converged_ and fixed.n_iter_ == 2
+
+
+def test_cvi_early_stopping_and_infer_overrides():
+    """Inner CVI stops once posterior change falls below cvi_tol, and infer accepts overrides."""
+    rng = np.random.default_rng(9)
+    n_time, n_features, n_latents, dt = 40, 6, 2, 0.1
+    kernel = HidaMatern(sigma=1.0, rho=1.0, omega=0.0, order=1, s=1e-5)
+    latent = sample_gp_latents(kernel, n_time, dt, n_latents, rng)[0]
+    C = 0.5 * rng.standard_normal((n_features, n_latents))
+    d = np.full(n_features, 0.5)
+    y = jnp.asarray(rng.poisson(np.exp(latent @ C.T + d)).astype(float)[None])
+    mask = jnp.ones(y.shape, dtype=bool)
+    params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.asarray(0.0))
+
+    model = CVHM(
+        n_components=n_latents,
+        dt=dt,
+        kernels=[kernel] * n_latents,
+        params=params,
+        observation="Poisson",
+        cvi_iter=40,
+        cvi_tol=1e-3,
+    )
+    ctx = model._inference_context(1)
+    _, _, stopped, steps, delta = model._infer_state(params, y, mask, ctx)
+    _, _, full, full_steps, _ = model._infer_state(
+        params, y, mask, ctx, cvi_tol=0.0
+    )
+    assert 1 <= int(steps) < 40
+    assert float(delta) <= 1e-3
+    assert int(steps) < int(full_steps)
+    np.testing.assert_allclose(stopped.m, full.m, rtol=1e-2, atol=1e-2)
+    np.testing.assert_allclose(stopped.V, full.V, rtol=1e-2, atol=1e-2)
+
+    # Conjugate Gaussian settles in one check with zero change.
+    g_params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.eye(n_features))
+    g_model = CVHM(n_latents, dt, [kernel] * n_latents, params=g_params, cvi_iter=20)
+    _, _, _, g_steps, g_delta = g_model._infer_state(g_params, y, mask, ctx)
+    assert int(g_steps) == 1
+    assert float(g_delta) == 0.0
+
+    # infer() per-call overrides do not mutate the model and match an explicit model.
+    explicit = CVHM(
+        n_components=n_latents,
+        dt=dt,
+        kernels=[kernel] * n_latents,
+        params=params,
+        observation="Poisson",
+        cvi_iter=5,
+        cvi_tol=0.0,
+        lr=0.5,
+    )
+    for actual, expected in zip(
+        model.infer(y, max_iter=5, tol=0.0, lr=0.5), explicit.infer(y)
+    ):
+        np.testing.assert_allclose(actual, expected, rtol=ATOL_TIGHT, atol=ATOL_TIGHT)
+    assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, 1e-3, 1.0)

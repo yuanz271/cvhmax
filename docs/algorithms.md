@@ -29,17 +29,20 @@ iteration alternates between:
 2) CVI iterations: lift → bifilter → project → `update_pseudo` (repeated)
 3) Readout update: `CVI.solve_readout` in latent space
 
-The inner CVI loop runs a fixed `cvi_iter` count (default 20), not a
-convergence test. Because each E-step continues from where the previous one
-ended, the inner iterations accumulate across EM iterations rather than
-restarting, and the truncated E-step does not discard earlier progress. Restarting
-every E-step from `initialize_info` made the readout chase posteriors that never
-converged: on a 476-trial, 523-unit Poisson session the restarted fit oscillated
-without meeting `tol` within 50 iterations, while the continued fit decreased
-its readout score monotonically and stopped after 17. After EM, `fit` starts a
-fresh E-step at the final readout, using the same procedure as `CVHM.infer`,
-so the stored posterior matches inference on the training data. A fixed number
-of steps does not guarantee that either fresh E-step has settled.
+The inner CVI loop runs up to `cvi_iter` iterations (default 20), stopping
+early once the largest per-time relative change across posterior means and
+covariances falls to or below `cvi_tol` (default `1e-3`). Because each E-step
+continues from where the previous one ended, the inner iterations accumulate
+across EM iterations rather than restarting, and converged steps exit early.
+Restarting every E-step from `initialize_info` made the readout chase
+posteriors that never converged: on a 476-trial, 523-unit Poisson session the
+restarted fit oscillated without meeting `tol` within 50 iterations, while the
+continued fit decreased its readout score monotonically and stopped after 17.
+After EM, `fit` starts a fresh E-step at the final readout, using the same
+procedure as `CVHM.infer`, so the stored posterior matches inference on the
+training data. `CVHM.infer` also accepts per-call `max_iter`, `tol`, and `lr`
+overrides when test-set inference needs a different budget than EM. A capped
+iteration count does not guarantee that a fresh E-step has settled.
 
 For the built-in Gaussian readout, `update_pseudo` recomputes the exact
 observation information for the current readout, so `cvi_iter=0` gives the

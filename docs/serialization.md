@@ -144,7 +144,8 @@ The manifest must record:
 
 - archive format and integer version;
 - all `CVHM`-owned configuration: `n_components`, `dt`, `lr`, `max_iter`,
-  `cvi_iter`, `tol`, `min_iter`, `convergence_patience`, `observation`,
+  `cvi_iter`, `cvi_tol` (optional when reading older v3 archives, defaulting to
+  `1e-3`), `tol`, `min_iter`, `convergence_patience`, `observation`,
   `loading` (a loading kind), and `loading_config` (overrides, or `null`);
 - each HidaMatern configuration: `sigma`, `rho`, `omega`, `order`, and `s`;
 - whether fitted parameters are present;

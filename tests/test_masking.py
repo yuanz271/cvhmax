@@ -328,9 +328,9 @@ def test_fit_warm_starts_em_but_restarts_final_inference(monkeypatch):
     infer_state = model._infer_state
     starts = []
 
-    def record_start(params, observations, mask, context, start=None):
+    def record_start(params, observations, mask, context, start=None, **kwargs):
         starts.append(start is not None)
-        return infer_state(params, observations, mask, context, start)
+        return infer_state(params, observations, mask, context, start, **kwargs)
 
     monkeypatch.setattr(model, "_infer_state", record_start)
     model.fit(y, random_state=0)

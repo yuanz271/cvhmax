@@ -4,10 +4,16 @@
 
 ### Added
 
-- `CVHM.history_`: per-iteration readout score, convergence metric, and each
+- `CVHM.history_`: per-iteration readout score, convergence metric, each
   compared change (`gram_change`, `bias_change`, `noise_change`, and for ARD
-  `loading_change` and `log_alpha_change`). The progress bar also shows the
-  metric as `Change`.
+  `loading_change` and `log_alpha_change`), and inner E-step diagnostics
+  (`cvi_iter`, `cvi_change`). The progress bar also shows the metric as
+  `Change`.
+- Inner CVI early stopping via `CVHM.cvi_tol` (default `1e-3`): E-steps stop
+  once the largest per-time relative change in posterior mean and covariance
+  falls to or below `cvi_tol`, up to `cvi_iter` (default `20`). `CVHM.infer`
+  also accepts per-call `max_iter`, `tol`, and `lr` overrides without mutating
+  the model.
 
 ### Changed
 

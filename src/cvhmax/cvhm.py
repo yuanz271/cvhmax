@@ -84,6 +84,19 @@ class _EStepState(NamedTuple):
     V: Array
 
 
+def _posterior_change(
+    m_new: Array, V_new: Array, m_old: Array, V_old: Array
+) -> Array:
+    """Largest per-time relative change across posterior means and covariances."""
+    mean_change = jnp.linalg.norm(m_new - m_old, axis=-1) / jnp.maximum(
+        1.0, jnp.linalg.norm(m_old, axis=-1)
+    )
+    cov_change = jnp.linalg.norm(V_new - V_old, axis=(-2, -1)) / jnp.maximum(
+        1.0, jnp.linalg.norm(V_old, axis=(-2, -1))
+    )
+    return jnp.maximum(jnp.max(mean_change), jnp.max(cov_change))
+
+
 @partial(jax.jit, static_argnames=("cvi",))
 def _e_step(
     params: Any,
@@ -91,19 +104,22 @@ def _e_step(
     valid_y: Array,
     context: _InferenceContext,
     cvi_iter: int,
+    cvi_tol: float,
     lr: float,
     start: _EStepState | None,
     *,
     cvi: type[CVI],
-) -> tuple[Array, Array, _EStepState]:
+) -> tuple[Array, Array, _EStepState, Array, Array]:
     """Infer SDE information and projected GP moments for fixed readout.
+
+    Runs up to ``cvi_iter`` inner CVI updates, stopping early once the largest
+    per-time relative change in posterior mean and covariance falls to or below
+    ``cvi_tol`` (or becomes non-finite).
 
     With ``start``, the CVI iterations continue from where the previous E-step
     ended: the pseudo-observations are first updated under ``params`` at the
-    previous posterior. This keeps a truncated E-step from discarding the
-    progress of earlier ones, so successive EM iterations refine a single
-    solve. Without it, the iterations begin from the observation model's
-    initial pseudo-observations, propagated through one forward filter.
+    previous posterior. Without it, the iterations begin from the observation
+    model's initial pseudo-observations, propagated through one forward filter.
     """
     Af, Pf, Ab, Pb, z0, Z0, M = context
     smooth_batch = vmap(
@@ -123,18 +139,36 @@ def _e_step(
             params, y, valid_y, start.m, start.V, start.j, start.J, lr
         )
 
-    def cvi_step(_, carry):
-        jl, Jl = carry
-        j, J = lift(jl, Jl, M)
-        z, Z = smooth_batch(j, J, z0, Z0)
-        m, V = project(z, Z, M)
-        return cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, lr)
-
-    jl, Jl = jax.lax.fori_loop(0, cvi_iter, cvi_step, (jl, Jl))
     j, J = lift(jl, Jl, M)
     z, Z = smooth_batch(j, J, z0, Z0)
     m, V = project(z, Z, M)
-    return z, Z, _EStepState(jl, Jl, m, V)
+
+    init_carry = (
+        jnp.asarray(0, dtype=jnp.int32),
+        jl,
+        Jl,
+        z,
+        Z,
+        m,
+        V,
+        jnp.asarray(jnp.inf, dtype=m.dtype),
+    )
+
+    def cond(carry):
+        it, _, _, _, _, _, _, delta = carry
+        return (it < cvi_iter) & ((it == 0) | ((delta > cvi_tol) & jnp.isfinite(delta)))
+
+    def body(carry):
+        it, jl, Jl, _, _, m_prev, V_prev, _ = carry
+        njl, nJl = cvi.update_pseudo(params, y, valid_y, m_prev, V_prev, jl, Jl, lr)
+        j, J = lift(njl, nJl, M)
+        z, Z = smooth_batch(j, J, z0, Z0)
+        m, V = project(z, Z, M)
+        delta = _posterior_change(m, V, m_prev, V_prev)
+        return (it + 1, njl, nJl, z, Z, m, V, delta)
+
+    it, jl, Jl, z, Z, m, V, delta = jax.lax.while_loop(cond, body, init_carry)
+    return z, Z, _EStepState(jl, Jl, m, V), it, delta
 
 
 def _relative_change(value_new: Array, value_old: Array) -> Array:
@@ -318,10 +352,16 @@ class CVHM:
     max_iter : int, default=100
         Maximum number of outer EM iterations.
     cvi_iter : int, default=20
-        Fixed number of inner CVI smoothing iterations per E-step. During EM,
-        each E-step after the first continues from the previous one. The final
-        posterior and :meth:`infer` start afresh with this same iteration
-        count. Gaussian readouts require no refinement, so 0 is sufficient.
+        Maximum number of inner CVI smoothing iterations per E-step. During EM,
+        each E-step after the first continues from the previous one. Inner
+        iterations stop early once the posterior change falls to or below
+        ``cvi_tol``. The final posterior and :meth:`infer` start afresh with
+        these same defaults. Gaussian readouts require no refinement, so 0 is
+        sufficient.
+    cvi_tol : float, default=1e-3
+        Convergence tolerance on the largest per-time relative change in
+        posterior mean and covariance during inner CVI iterations. Set to
+        ``0.0`` to disable early stopping unless the posterior is unchanged.
     tol : float, default=0.05
         Convergence tolerance on the readout-parameter change.
     min_iter : int, default=2
@@ -338,10 +378,11 @@ class CVHM:
     history_ : dict[str, numpy.ndarray]
         Per-iteration diagnostics recorded by :meth:`fit`, one entry per
         completed outer iteration: ``"score"`` (the readout score),
-        ``"change"`` (the convergence metric), and its components
-        ``"gram_change"``, ``"bias_change"``, ``"noise_change"``, plus
-        ``"loading_change"`` and ``"log_alpha_change"`` for ARD. Changes are
-        measured against the readout entering the iteration, which for the
+        ``"change"`` (the convergence metric), its components
+        ``"gram_change"``, ``"bias_change"``, ``"noise_change"`` (plus
+        ``"loading_change"`` and ``"log_alpha_change"`` for ARD), and the
+        inner E-step diagnostics ``"cvi_iter"`` and ``"cvi_change"``. Changes
+        are measured against the readout entering the iteration, which for the
         first iteration is the initial one.
 
     Raises
@@ -362,6 +403,7 @@ class CVHM:
     cvi: type[CVI] = field(init=False, default=Gaussian)
     max_iter: int = 100
     cvi_iter: int = 20
+    cvi_tol: float = 1e-3
     tol: float = 0.05
     min_iter: int = 2
     convergence_patience: int = 2
@@ -375,6 +417,12 @@ class CVHM:
         if not math.isfinite(tol) or tol <= 0:
             raise ValueError(f"tol must be finite and strictly positive, got {self.tol!r}")
         self.tol = tol
+        cvi_tol = float(self.cvi_tol)
+        if not math.isfinite(cvi_tol) or cvi_tol < 0:
+            raise ValueError(
+                f"cvi_tol must be finite and non-negative, got {self.cvi_tol!r}"
+            )
+        self.cvi_tol = cvi_tol
         self.lr = float(self.lr)
         self.max_iter = _validated_integer(self.max_iter, "max_iter", minimum=1)
         self.cvi_iter = _validated_integer(self.cvi_iter, "cvi_iter", minimum=0)
@@ -518,10 +566,29 @@ class CVHM:
             self.latent_mask(),
         )
 
-    def _infer_state(self, params, y, valid_y, context, start=None):
+    def _infer_state(
+        self,
+        params,
+        y,
+        valid_y,
+        context,
+        start=None,
+        *,
+        cvi_iter: int | None = None,
+        cvi_tol: float | None = None,
+        lr: float | None = None,
+    ):
         """Infer SDE information and the E-step state for fixed readout; see `_e_step`."""
         return _e_step(
-            params, y, valid_y, context, self.cvi_iter, float(self.lr), start, cvi=self.cvi
+            params,
+            y,
+            valid_y,
+            context,
+            self.cvi_iter if cvi_iter is None else cvi_iter,
+            float(self.cvi_tol if cvi_tol is None else cvi_tol),
+            float(self.lr if lr is None else lr),
+            start,
+            cvi=self.cvi,
         )
 
     def fit(self, y: Array, valid_y: Array | None = None, *, random_state=None):
@@ -605,7 +672,7 @@ class CVHM:
         iteration = 0
         patience = 0
         converged = False
-        history: dict[str, list[float]] = {}
+        history: dict[str, list[float | int]] = {}
         with training_progress() as pbar:
             task_id = pbar.add_task(
                 "Training",
@@ -616,7 +683,9 @@ class CVHM:
             )
             state = None
             for step in range(self.max_iter):
-                _, _, state = self._infer_state(params, y, valid_y, context, state)
+                _, _, state, cvi_steps, cvi_change = self._infer_state(
+                    params, y, valid_y, context, state
+                )
                 m, V = state.m, state.V
                 updated, score, changes, failure = _m_step(
                     params,
@@ -631,7 +700,9 @@ class CVHM:
                     loading=self.loading,
                     ard_iterations=ard_iterations,
                 )
-                score, changes, failure = jax.device_get((score, changes, failure))
+                score, changes, failure, cvi_steps, cvi_change = jax.device_get(
+                    (score, changes, failure, cvi_steps, cvi_change)
+                )
                 score = float(score)
                 compared = {
                     f"{name}_change": float(value)
@@ -639,7 +710,14 @@ class CVHM:
                     if value is not None
                 }
                 change = max(compared.values())
-                for key, value in {"score": score, "change": change, **compared}.items():
+                entries: dict[str, float | int] = {
+                    "score": score,
+                    "change": change,
+                    **compared,
+                    "cvi_iter": int(cvi_steps),
+                    "cvi_change": float(cvi_change),
+                }
+                for key, value in entries.items():
                     history.setdefault(key, []).append(value)
 
                 iteration = step + 1
@@ -669,7 +747,7 @@ class CVHM:
 
         # Match infer() on the training data: start the final E-step afresh,
         # rather than carrying the warm state used during EM.
-        z, Z, state = self._infer_state(params, y, valid_y, context)
+        z, Z, state, _, _ = self._infer_state(params, y, valid_y, context)
         m, V = state.m, state.V
         if not bool(jnp.all(jnp.isfinite(m)) & jnp.all(jnp.isfinite(V))):
             raise FloatingPointError(
@@ -690,7 +768,7 @@ class CVHM:
         -------
         dict
             Configuration with keys ``n_components``, ``dt``, ``lr``, ``max_iter``,
-            ``cvi_iter``, ``tol``, ``min_iter``, ``convergence_patience``,
+            ``cvi_iter``, ``cvi_tol``, ``tol``, ``min_iter``, ``convergence_patience``,
             ``observation``, ``loading``, ``loading_config``, and ``kernels``
             (each kernel via its ``get_config()``). ``loading_config`` is
             emitted as finite JSON primitives, so a numpy or JAX ``alpha`` array
@@ -702,6 +780,7 @@ class CVHM:
             "lr": float(self.lr),
             "max_iter": int(self.max_iter),
             "cvi_iter": int(self.cvi_iter),
+            "cvi_tol": float(self.cvi_tol),
             "tol": float(self.tol),
             "min_iter": int(self.min_iter),
             "convergence_patience": int(self.convergence_patience),
@@ -754,6 +833,7 @@ class CVHM:
             lr=config["lr"],
             max_iter=config["max_iter"],
             cvi_iter=config["cvi_iter"],
+            cvi_tol=config.get("cvi_tol", 1e-3),
             tol=config["tol"],
             min_iter=config["min_iter"],
             convergence_patience=config["convergence_patience"],
@@ -777,7 +857,15 @@ class CVHM:
 
         return load(path)
 
-    def infer(self, y: Array, valid_y: Array | None = None):
+    def infer(
+        self,
+        y: Array,
+        valid_y: Array | None = None,
+        *,
+        max_iter: int | None = None,
+        tol: float | None = None,
+        lr: float | None = None,
+    ):
         """Compute a posterior using fitted parameters without refitting.
 
         Parameters
@@ -787,6 +875,12 @@ class CVHM:
         valid_y : Array, optional
             Boolean mask broadcastable to `y`, or a time-step mask shaped
             `(sequences, time)` (or `(time,)` for one sequence). Defaults to all observed.
+        max_iter : int, optional
+            Maximum inner CVI iterations for this call. Defaults to ``self.cvi_iter``.
+        tol : float, optional
+            Inner posterior-change tolerance for this call. Defaults to ``self.cvi_tol``.
+        lr : float, optional
+            CVI step size for this call. Defaults to ``self.lr``.
 
         Returns
         -------
@@ -797,13 +891,32 @@ class CVHM:
         ------
         RuntimeError
             If the model has no fitted readout parameters.
+        ValueError
+            If ``max_iter`` or ``tol`` is invalid.
         """
         if self.params is None:
             raise RuntimeError("Cannot infer with an unfitted model")
+        steps = (
+            self.cvi_iter
+            if max_iter is None
+            else _validated_integer(max_iter, "max_iter", minimum=0)
+        )
+        inner_tol = self.cvi_tol if tol is None else float(tol)
+        if not math.isfinite(inner_tol) or inner_tol < 0:
+            raise ValueError(f"tol must be finite and non-negative, got {tol!r}")
+        step_lr = self.lr if lr is None else float(lr)
         y, valid_y = _prepare_observations(y, valid_y)
         self.cvi.check_params(self.params, y.shape[-1])
         context = self._inference_context(y.shape[0])
-        _, _, state = self._infer_state(self.params, y, valid_y, context)
+        _, _, state, _, _ = self._infer_state(
+            self.params,
+            y,
+            valid_y,
+            context,
+            cvi_iter=steps,
+            cvi_tol=inner_tol,
+            lr=step_lr,
+        )
         return state.m, state.V
 
     def transform(self, y: Array, valid_y: Array):

@@ -145,6 +145,7 @@ def build_manifest(model: Any) -> dict[str, Any]:
             "lr": _finite_float(config["lr"], "model.lr"),
             "max_iter": _integer(config["max_iter"], "model.max_iter"),
             "cvi_iter": _integer(config["cvi_iter"], "model.cvi_iter"),
+            "cvi_tol": _finite_float(config["cvi_tol"], "model.cvi_tol"),
             "tol": _finite_float(config["tol"], "model.tol"),
             "min_iter": _integer(config["min_iter"], "model.min_iter"),
             "convergence_patience": _integer(
@@ -271,6 +272,10 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
     _finite_float(model["lr"], "model.lr")
     _integer(model["max_iter"], "model.max_iter")
     _integer(model["cvi_iter"], "model.cvi_iter")
+    if "cvi_tol" in model:
+        cvi_tol = _finite_float(model["cvi_tol"], "model.cvi_tol")
+        if cvi_tol < 0:
+            raise ValueError("model.cvi_tol must be non-negative")
     _finite_float(model["tol"], "model.tol")
     _integer(model["min_iter"], "model.min_iter", minimum=1)
     _integer(model["convergence_patience"], "model.convergence_patience", minimum=1)
