@@ -17,12 +17,21 @@ Public exports live in `src/cvhmax/__init__.py`:
 ## CVHM
 
 - `CVHM.fit(y, valid_y=None, random_state=None)`
-  - `cvi_iter` sets the fixed number of inner CVI iterations (default `20`)
+  - `cvi_iter` sets the maximum number of inner CVI iterations per E-step
+    (default `50`), stopping early once posterior mean and covariance change
+    falls to or below `cvi_tol` (default `1e-3`), with CVI step size `lr`
+    (default `0.5`)
   - mandatory outer convergence controls: `tol` (default `0.05`), `min_iter`
     (default `2`), and `convergence_patience` (default `2`)
-  - post-fit diagnostics: `converged_`, `n_iter_`
+  - post-fit diagnostics: `converged_`, `n_iter_`, and `history_` (per-iteration
+    readout score, convergence metric, its components, and inner `cvi_iter` /
+    `cvi_change`)
+  - raises `FloatingPointError` on the iteration where the posterior or the
+    fitted readout becomes non-finite
 - `CVHM.fit_transform(y, valid_y)`
-- `CVHM.infer(y, valid_y=None)` — recompute posterior using fitted readout parameters
+- `CVHM.infer(y, valid_y=None, *, max_iter=None, tol=None, lr=None)` —
+  recompute posterior using fitted readout parameters, optionally overriding
+  the inner CVI budget, tolerance, or step size for that call
 - `CVHM.transform(y, valid_y)` (currently not implemented)
 - `CVHM.get_config()` — return JSON-compatible configuration dict
 - `CVHM.from_config(config)` — classmethod reconstructing CVHM from configuration
@@ -61,9 +70,12 @@ are rejected. `loading_config` is written as finite JSON
 primitives, so a numpy or JAX `alpha` becomes a list with its logical shape
 preserved.
 After fitting, `CVHM.posterior` and `CVHM.latent` describe the same posterior
-under the final readout parameters. `CVHM.infer(...)` recomputes the GP
-posterior without updating fitted parameters. See `serialization.md` for the
-archive format and compatibility policy.
+under the final readout parameters. The final E-step starts afresh with the
+same procedure and settings as `CVHM.infer(...)`; inference on the training
+data therefore matches `CVHM.posterior` up to numerical precision. A fixed
+number of CVI iterations does not guarantee that a non-conjugate posterior has
+settled. `infer` does not update fitted parameters. See `serialization.md` for
+the archive format and compatibility policy.
 
 ## CVI and Readouts
 
@@ -74,7 +86,10 @@ archive format and compatibility policy.
     non-zero loadings, or the E-step returns zero latents and EM cannot leave
     that corner
   - `initialize_info(params, y, valid_y)` — pseudo-obs info in latent space
-  - `update_pseudo(params, y, valid_y, m, V, j, J, lr)` — CVI update in latent space
+  - `update_pseudo(params, y, valid_y, m, V, j, J, lr)` — CVI update in latent
+    space; during `fit` the `(j, J)` it receives may come from the previous
+    readout, so a conjugate readout must recompute its information rather than
+    return them unchanged
   - `readout_objective(params, y, valid_y, m, V, penalty)` — penalised negative
     expected log-likelihood, averaged per observed time step, on data flattened
     over sequences and time
@@ -85,8 +100,10 @@ archive format and compatibility policy.
   - `check_ard_fit(y, valid_y, n_components)` — rejects data ARD cannot be
     fitted to
   - `readout_failure(loading, params, score)` — failure code for a fitted readout,
-    evaluated inside the EM loop; `check_params(params, n_features)` validates a
-    caller-supplied readout
+    evaluated inside the EM loop; the base checks finite `C` and `d` for every
+    loading kind, plus the precisions and evidence for ARD;
+    `check_params(params, n_features)` validates a caller-supplied readout,
+    starting from finite `C` and `d`
   - `supported_loadings` — the loading kinds the readout implements
 - `Gaussian`, `Poisson`: built-in observation models
 - `Params`: container of `C`, `d`, `R`, and the fitted loading precisions
@@ -117,7 +134,7 @@ Source: `src/cvhmax/cvi.py` (base), `src/cvhmax/gaussian.py`, `src/cvhmax/poisso
 - `lift(j_latent, J_latent, M)` — latent→state information
 - `project(z, Z, M)` — state→latent posterior (delegates to `sde2gp`)
 
-Source: `src/cvhmax/cvhm.py`
+Source: `src/cvhmax/inference.py`
 
 ## Kernels
 

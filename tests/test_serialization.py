@@ -208,13 +208,23 @@ print(model.observation, model.n_components)
 
 
 def test_convergence_configuration_round_trip(tmp_path):
-    model = _model(tol=0.01, min_iter=3, convergence_patience=4)
+    model = _model(tol=0.01, cvi_tol=5e-4, min_iter=3, convergence_patience=4)
     path = tmp_path / "model.cvhmax"
     model.save(path)
     restored = CVHM.load(path)
     assert restored.tol == model.tol
+    assert restored.cvi_tol == model.cvi_tol
     assert restored.min_iter == model.min_iter
     assert restored.convergence_patience == model.convergence_patience
+
+    # Existing v3 archives without model.cvi_tol still load with the default.
+    legacy = tmp_path / "legacy_v3.cvhmax"
+    with zipfile.ZipFile(path) as src, zipfile.ZipFile(legacy, "w") as dst:
+        manifest = json.loads(src.read("manifest.json"))
+        manifest["model"].pop("cvi_tol")
+        dst.writestr("manifest.json", json.dumps(manifest))
+    loaded = CVHM.load(legacy)
+    assert loaded.cvi_tol == 1e-3
 
 
 def test_numpy_and_jax_alpha_config_round_trip(tmp_path):

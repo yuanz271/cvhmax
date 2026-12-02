@@ -2,17 +2,20 @@ import numpy as np
 import pytest
 from jax import numpy as jnp
 
-from cvhmax.cvhm import CVHM, lift, project, readout_change, sde2gp
+from cvhmax.cvhm import CVHM
 from cvhmax.cvi import CVI
 from cvhmax.gaussian import Gaussian
+from cvhmax.inference import lift, project, sde2gp
 from cvhmax.poisson import MAX_LOGRATE, Poisson
 from cvhmax.hm import HidaMatern, sample_matern
 from cvhmax.readout import (
     NONFINITE_EVIDENCE,
     NONFINITE_PRECISION,
+    NONFINITE_READOUT,
     NONFINITE_VARIANCE,
     READOUT_OK,
     Params,
+    readout_change,
 )
 from cvhmax.utils import real_repr
 
@@ -211,11 +214,12 @@ def test_default_poisson_cvi_refines_posterior():
         )
 
     default = model()
-    assert default.cvi_iter == 20
+    assert default.cvi_iter == 50
+    assert default.lr == 0.5
     context = default._inference_context(1)
     means = [
-        np.asarray(m._infer_state(params, y, mask, context)[2])
-        for m in (model(cvi_iter=5), default, model(cvi_iter=80))
+        np.asarray(m._infer_state(params, y, mask, context)[2].m)
+        for m in (model(cvi_iter=5), default, model(cvi_iter=200, cvi_tol=0.0))
     ]
     reference = means[-1]
     old_error, default_error = [
@@ -234,8 +238,10 @@ def test_gaussian_inference_does_not_require_cvi_iterations():
     default = CVHM(n_components=1, dt=0.2, kernels=[kernel])
     no_iterations = CVHM(n_components=1, dt=0.2, kernels=[kernel], cvi_iter=0)
     context = default._inference_context(1)
-    default_moments = default._infer_state(params, y, mask, context)[2:]
-    direct_moments = no_iterations._infer_state(params, y, mask, context)[2:]
+    default_state = default._infer_state(params, y, mask, context)[2]
+    direct_state = no_iterations._infer_state(params, y, mask, context)[2]
+    default_moments = (default_state.m, default_state.V)
+    direct_moments = (direct_state.m, direct_state.V)
     for actual, expected in zip(default_moments, direct_moments):
         np.testing.assert_allclose(actual, expected, rtol=ATOL_TIGHT, atol=ATOL_TIGHT)
 
@@ -619,18 +625,20 @@ def test_progress_updates_per_iteration(monkeypatch):
 
     assert len(fake_pbar.add_task_calls) == 1
     assert fake_pbar.add_task_calls[0]["fields"]["nell_display"] == "n/a"
+    assert fake_pbar.add_task_calls[0]["fields"]["change_display"] == "n/a"
     assert [kwargs["completed"] for _, kwargs in fake_pbar.update_calls] == [1, 2, 3]
 
-    for task_id, kwargs in fake_pbar.update_calls:
+    for (task_id, kwargs), change in zip(fake_pbar.update_calls, model.history_["change"]):
         assert task_id == 123
         assert "advance" not in kwargs
         assert isinstance(kwargs["nell"], float) and np.isfinite(kwargs["nell"])
         assert kwargs["nell_display"] == f"{kwargs['nell']:.3f}"
+        assert kwargs["change_display"] == f"{change:.3g}"
 
 
 def test_repeated_fit_and_infer_reuse_compiled_steps():
     """Refitting with changed hyperparameters and calling infer() do not recompile."""
-    from cvhmax.cvhm import _e_step, _m_step
+    from cvhmax.inference import _e_step, _m_step
 
     rng = np.random.default_rng(1)
     y = jnp.asarray(rng.standard_normal((2, 20, 4)))
@@ -654,7 +662,7 @@ def test_repeated_fit_and_infer_reuse_compiled_steps():
 
     e_cached = _e_step._cache_size()
     m_cached = _m_step._cache_size()
-    assert e_cached - e_before <= 1
+    assert e_cached - e_before <= 2  # the cold first E-step and the warm continuation
     assert m_cached - m_before <= 1
 
     second = CVHM(
@@ -670,30 +678,205 @@ def test_repeated_fit_and_infer_reuse_compiled_steps():
         min_iter=4,
     ).fit(y, random_state=1)
     second.infer(y)
+    second.infer(y, max_iter=10, tol=1e-4, lr=0.5)
     first.infer(y)
 
     assert _e_step._cache_size() == e_cached
     assert _m_step._cache_size() == m_cached
 
 
-def test_fixed_loading_with_nonfinite_params_does_not_report_convergence():
-    """Fixed loading still runs readout_change so non-finite params never converge."""
-    y = jnp.asarray(np.random.default_rng(2).normal(size=(1, 12, 2)))
+@pytest.mark.parametrize("loading", ["ridge", "fixed"])
+def test_nonfinite_supplied_params_are_rejected(loading):
+    """Supplied loadings and biases must be finite; a fit could not recover from them."""
     params = Params(
         C=jnp.array([[0.5], [-0.5]]),
         d=jnp.array([jnp.nan, 0.0]),
         R=jnp.eye(2),
     )
+    with pytest.raises(ValueError, match="must be finite"):
+        CVHM(
+            n_components=1,
+            dt=1.0,
+            kernels=[HidaMatern(1.0, 1.0, 0.0, 0)],
+            params=params,
+            loading=loading,
+        )
+
+
+@pytest.mark.parametrize("readout", [Gaussian, Poisson])
+@pytest.mark.parametrize("loading", ["ridge", "fixed"])
+def test_nonfinite_readout_is_a_failure_for_every_loading_kind(readout, loading):
+    R = jnp.eye(2) if readout is Gaussian else jnp.asarray(0.0)
+    finite = Params(C=jnp.ones((2, 1)), d=jnp.zeros(2), R=R, alpha=jnp.ones(1))
+    assert int(readout.readout_failure(loading, finite, jnp.nan)) == READOUT_OK
+    nonfinite = Params(C=jnp.array([[1.0], [jnp.inf]]), d=finite.d, R=R, alpha=finite.alpha)
+    assert int(readout.readout_failure(loading, nonfinite, jnp.nan)) == NONFINITE_READOUT
+
+
+def test_nonfinite_posterior_fails_with_finite_readout():
+    """A fixed readout cannot go non-finite, so the posterior is checked itself."""
+
+    class PoisonedGaussian(Gaussian):
+        @classmethod
+        def initialize_info(cls, params, y, valid_y):
+            j, J = Gaussian.initialize_info(params, y, valid_y)
+            return j.at[0, 0].set(jnp.nan), J
+
+    y = jnp.asarray(np.random.default_rng(3).normal(size=(1, 12, 2)))
+    params = Params(C=jnp.array([[0.5], [-0.5]]), d=jnp.zeros(2), R=jnp.eye(2))
+    try:
+        model = CVHM(
+            n_components=1,
+            dt=1.0,
+            kernels=[HidaMatern(1.0, 1.0, 0.0, 0)],
+            params=params,
+            observation="PoisonedGaussian",
+            loading="fixed",
+            max_iter=3,
+            cvi_iter=0,
+        )
+        with pytest.raises(FloatingPointError, match="posterior became non-finite at iteration 1"):
+            model.fit(y, random_state=0)
+    finally:
+        CVI.registry.pop("PoisonedGaussian", None)
+
+
+def test_history_records_every_iteration_and_its_components():
+    rng = np.random.default_rng(4)
+    y = jnp.asarray(rng.poisson(3.0, size=(2, 16, 3)).astype(float))
+    kernels = [HidaMatern(1.0, 1.0, 0.0, 0) for _ in range(2)]
+    base = {
+        "score", "change", "gram_change", "bias_change", "noise_change",
+        "cvi_iter", "cvi_change",
+    }
+
+    ridge = CVHM(2, 1.0, kernels, observation="Poisson", loading="ridge",
+                 cvi_iter=2, max_iter=4, min_iter=4).fit(y, random_state=0)
+    assert set(ridge.history_) == base
+    assert all(len(values) == ridge.n_iter_ for values in ridge.history_.values())
+    compared = ("gram_change", "bias_change", "noise_change")
+    components = np.stack([ridge.history_[key] for key in compared])
+    np.testing.assert_array_equal(ridge.history_["change"], components.max(axis=0))
+    assert np.all((ridge.history_["cvi_iter"] >= 1) & (ridge.history_["cvi_iter"] <= 2))
+    assert np.all(np.isfinite(ridge.history_["cvi_change"]))
+
+    ard = CVHM(2, 1.0, kernels, observation="Poisson", loading="ard",
+               loading_config={"iterations": 2}, cvi_iter=2, max_iter=2,
+               min_iter=2).fit(y, random_state=0)
+    assert set(ard.history_) == base | {"loading_change", "log_alpha_change"}
+
+    fixed = CVHM(2, 1.0, kernels, observation="Poisson", params=ridge.params,
+                 loading="fixed", cvi_iter=2, max_iter=3, min_iter=1,
+                 convergence_patience=1).fit(y, random_state=0)
+    np.testing.assert_array_equal(fixed.history_["change"], 0.0)
+    assert fixed.converged_ and fixed.n_iter_ == 2
+
+
+def test_cvi_early_stopping_and_infer_overrides():
+    """Inner CVI stops once posterior change falls below cvi_tol, and infer accepts overrides."""
+    rng = np.random.default_rng(9)
+    n_time, n_features, n_latents, dt = 40, 6, 2, 0.1
+    kernel = HidaMatern(sigma=1.0, rho=1.0, omega=0.0, order=1, s=1e-5)
+    latent = sample_gp_latents(kernel, n_time, dt, n_latents, rng)[0]
+    C = 0.5 * rng.standard_normal((n_features, n_latents))
+    d = np.full(n_features, 0.5)
+    y = jnp.asarray(rng.poisson(np.exp(latent @ C.T + d)).astype(float)[None])
+    mask = jnp.ones(y.shape, dtype=bool)
+    params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.asarray(0.0))
+
+    # Default GPU float32 uses TF32 (~1e-3 matmul rounding), so keep the fp32
+    # test threshold above the TF32 noise floor.
+    inner_tol = 1e-3 if X64_ENABLED else 1e-2
+    check_tol = 1e-2 if X64_ENABLED else 5e-2
     model = CVHM(
-        n_components=1,
-        dt=1.0,
-        kernels=[HidaMatern(1.0, 1.0, 0.0, 0)],
+        n_components=n_latents,
+        dt=dt,
+        kernels=[kernel] * n_latents,
         params=params,
-        loading="fixed",
-        max_iter=3,
-        min_iter=1,
-        convergence_patience=1,
-        cvi_iter=0,
-    ).fit(y, random_state=0)
+        observation="Poisson",
+        cvi_iter=40,
+        cvi_tol=inner_tol,
+    )
+    ctx = model._inference_context(1)
+    stopped = model._infer_state(params, y, mask, ctx)
+    full = model._infer_state(params, y, mask, ctx, cvi_tol=0.0)
+    assert 1 <= int(stopped.steps) < 40
+    assert float(stopped.change) <= inner_tol
+    assert int(stopped.steps) < int(full.steps)
+    np.testing.assert_allclose(stopped.state.m, full.state.m, rtol=check_tol, atol=check_tol)
+    np.testing.assert_allclose(stopped.state.V, full.state.V, rtol=check_tol, atol=check_tol)
+
+    # Conjugate Gaussian settles in one check with zero change.
+    g_params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.eye(n_features))
+    g_model = CVHM(n_latents, dt, [kernel] * n_latents, params=g_params, cvi_iter=20)
+    g_result = g_model._infer_state(g_params, y, mask, ctx)
+    assert int(g_result.steps) == 1
+    assert float(g_result.change) == 0.0
+
+    # infer() per-call overrides do not mutate the model and match an explicit model.
+    explicit = CVHM(
+        n_components=n_latents,
+        dt=dt,
+        kernels=[kernel] * n_latents,
+        params=params,
+        observation="Poisson",
+        cvi_iter=5,
+        cvi_tol=0.0,
+        lr=0.5,
+    )
+    for actual, expected in zip(
+        model.infer(y, max_iter=5, tol=0.0, lr=0.5), explicit.infer(y)
+    ):
+        np.testing.assert_allclose(actual, expected, rtol=ATOL_TIGHT, atol=ATOL_TIGHT)
+    assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, inner_tol, 0.5)
+
+    # Fresh-start warm-up obeys lr (visible with zero subsequent CVI iterations).
+    undamped_warmup = model.infer(y, max_iter=0, lr=1.0)[0]
+    damped_warmup = model.infer(y, max_iter=0, lr=0.2)[0]
+    assert not np.allclose(undamped_warmup, damped_warmup)
+
+
+@pytest.mark.parametrize("bad_lr", [0.0, -0.5, float("nan"), float("inf")])
+def test_invalid_lr_is_rejected_at_construction_and_in_infer(bad_lr):
+    kernel = HidaMatern(order=0)
+    with pytest.raises(ValueError, match="lr must be finite and strictly positive"):
+        CVHM(1, 1.0, [kernel], lr=bad_lr)
+
+    params = Params(C=jnp.ones((2, 1)), d=jnp.zeros(2), R=jnp.eye(2))
+    model = CVHM(1, 1.0, [kernel], params=params)
+    with pytest.raises(ValueError, match="lr must be finite and strictly positive"):
+        model.infer(jnp.zeros((1, 4, 2)), lr=bad_lr)
+
+
+def test_nan_component_in_readout_change_prevents_convergence():
+    """A NaN in a later change component (e.g. R) must propagate to history_['change']."""
+
+    class NaNNoiseReadout(Poisson):
+        @classmethod
+        def solve_readout(cls, loading, settings, params, y, valid_y, m, V):
+            return (
+                Params(C=params.C, d=params.d, R=jnp.asarray(jnp.nan), alpha=params.alpha),
+                jnp.asarray(0.0),
+            )
+
+    y = jnp.asarray(np.random.default_rng(11).poisson(2.0, size=(1, 10, 2)).astype(float))
+    params = Params(C=jnp.array([[0.3], [-0.3]]), d=jnp.zeros(2), R=jnp.asarray(0.0))
+    try:
+        model = CVHM(
+            1,
+            1.0,
+            [HidaMatern(order=0)],
+            params=params,
+            observation="NaNNoiseReadout",
+            loading="ridge",
+            max_iter=3,
+            min_iter=1,
+            convergence_patience=1,
+            cvi_iter=0,
+        ).fit(y, random_state=0)
+    finally:
+        CVI.registry.pop("NaNNoiseReadout", None)
+
     assert not model.converged_
     assert model.n_iter_ == 3
+    assert np.all(np.isnan(model.history_["change"]))

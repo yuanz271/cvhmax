@@ -21,24 +21,46 @@ across fits of the same shape, shared with `CVHM.infer`, and compatible with
 JAX's persistent compilation cache (`JAX_COMPILATION_CACHE_DIR`). Each
 iteration alternates between:
 
-1) CVI pseudo-observation refresh: `initialize_info` in latent space
-2) Forward-filter warm-up: lift → forward filter → project predictions → `update_pseudo`
-3) CVI iterations: lift → bifilter → project → `update_pseudo` (repeated)
-4) Readout update: `CVI.solve_readout` in latent space
+1) Starting pseudo-observations: on the first iteration, `initialize_info` in
+   latent space followed by a forward-filter warm-up (lift → forward filter →
+   project predictions → `update_pseudo`); on every later iteration, an
+   `update_pseudo` under the new readout at the previous E-step's final
+   pseudo-observations and posterior
+2) CVI iterations: lift → bifilter → project → `update_pseudo` (repeated)
+3) Readout update: `CVI.solve_readout` in latent space
 
-The inner CVI loop runs a fixed `cvi_iter` count (default 20), not a
-convergence test. Increasing it can improve Poisson inference at additional
-computational cost, but does not guarantee convergence. For the built-in
-Gaussian readout, the observation information is already exact and does not
-change during these iterations, so `cvi_iter=0` gives the same posterior.
+The inner CVI loop runs up to `cvi_iter` iterations (default 50) with step size
+`lr` (default `0.5`), stopping early once the largest per-time relative change
+across posterior means and covariances falls to or below `cvi_tol` (default
+`1e-3`). Because each E-step
+continues from where the previous one ended, the inner iterations accumulate
+across EM iterations rather than restarting, and converged steps exit early.
+Restarting every E-step from `initialize_info` made the readout chase
+posteriors that never converged: on a 476-trial, 523-unit Poisson session the
+restarted fit oscillated without meeting `tol` within 50 iterations, while the
+continued fit decreased its readout score monotonically and stopped after 17.
+After EM, `fit` starts a fresh E-step at the final readout, using the same
+procedure as `CVHM.infer`, so the stored posterior matches inference on the
+training data. `CVHM.infer` also accepts per-call `max_iter`, `tol`, and `lr`
+overrides when test-set inference needs a different budget than EM. A capped
+iteration count does not guarantee that a fresh E-step has settled.
+
+For the built-in Gaussian readout, `update_pseudo` recomputes the exact
+observation information for the current readout, so `cvi_iter=0` gives the
+same posterior. For Poisson, CVI iterations refine the non-conjugate
+approximation. `lr` controls their step size; damping can reduce oscillation,
+but its effect on stability and convergence speed depends on the problem.
 
 ```
 CVHM loop:
-    j, J = CVI.initialize_info(params, y, valid_y)              # latent (per-time-step)
-    j_s, J_s = lift(j, J, M)                                    # latent → state
-    zp, Zp = forward_filter(j_s, J_s, ...)                      # state (predicted)
-    m_w, V_w = project(zp, Zp, M)                               # state → latent
-    j, J = CVI.update_pseudo(params, y, valid_y, m_w, V_w, ...) # warm-up
+    if first EM iteration:
+        j, J = CVI.initialize_info(params, y, valid_y)          # latent (per-time-step)
+        j_s, J_s = lift(j, J, M)                                # latent → state
+        zp, Zp = forward_filter(j_s, J_s, ...)                  # state (predicted)
+        m_w, V_w = project(zp, Zp, M)                           # state → latent
+        j, J = CVI.update_pseudo(params, y, valid_y, m_w, V_w, ...)  # warm-up
+    else:
+        j, J = CVI.update_pseudo(params, y, valid_y, m, V, j, J, lr)  # continue
     for each CVI iteration:
         j_s, J_s = lift(j, J, M)                                # latent → state
         z, Z = bifilter(j_s, J_s, ...)                          # state
@@ -75,9 +97,17 @@ iterations. The first iteration is always unconditional because no previous
 posterior exists for comparison. Non-finite metrics never pass. If the cap is
 reached first, the fit is marked non-converged.
 
-The diagnostics are available after fitting as `model.converged_` and
-`model.n_iter_`. There is no fixed-iteration mode that disables convergence
-detection.
+The diagnostics are available after fitting as `model.converged_`,
+`model.n_iter_`, and `model.history_`, which records per iteration the readout
+score, the metric, each compared change (`gram_change`, `bias_change`,
+`noise_change`, and for ARD `loading_change` and `log_alpha_change`), and the
+inner E-step diagnostics (`cvi_iter` and `cvi_change`). There is
+no fixed-iteration mode that disables convergence detection.
+
+Every iteration also checks the posterior moments and the fitted loadings and
+biases for finiteness, whatever the loading kind, and stops with
+`FloatingPointError` naming the iteration; the posterior of the final readout
+is checked the same way. Supplied `params` must have finite `C` and `d`.
 
 The forward-filter warm-up provides sequentially coherent initial
 pseudo-observations — each time step's starting point incorporates causal
@@ -314,7 +344,7 @@ Convert to moments:
 Where it appears:
 
 - `filtering.py` — predict/update steps, `bifilter` smoother
-- `cvhm.py` — initial conditions (`z0 = 0`, `Z0 = inv(Q0)`), `sde2gp` (`solve(Z, z)`, `inv(Z)`)
+- `cvhm.py`, `inference.py` — initial conditions (`z0 = 0`, `Z0 = inv(Q0)`), E/M steps, `sde2gp` (`solve(Z, z)`, `inv(Z)`)
 - `cvi.py`, `gaussian.py`, `poisson.py` — CVI loop inputs/outputs, pseudo-observation updates
 
 Key property: the filter update is additive.

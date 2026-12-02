@@ -20,7 +20,8 @@ from cvhmax.poisson import (
     poisson_cvi_step_stats_latent,
     poisson_readout_objective,
 )
-from cvhmax.cvhm import CVHM, lift, project
+from cvhmax.cvhm import CVHM
+from cvhmax.inference import lift, project
 from cvhmax.hm import HidaMatern
 from cvhmax.utils import pad_sequences
 
@@ -317,6 +318,26 @@ def test_broadcast_masks_and_final_posterior(observation):
     for cached, from_state, inferred in zip(model.posterior, projected, fresh):
         npt.assert_allclose(cached, from_state, rtol=1e-6, atol=1e-8)
         npt.assert_allclose(cached, inferred, rtol=1e-6, atol=1e-8)
+
+
+def test_fit_warm_starts_em_but_restarts_final_inference(monkeypatch):
+    """Only the intermediate EM E-steps carry the preceding state."""
+    rng = np.random.default_rng(5)
+    y = jnp.asarray(rng.poisson(3, size=(2, 6, 3)), dtype=float)
+    model = _model("Poisson")
+    model.min_iter = model.max_iter = 3
+    infer_state = model._infer_state
+    starts = []
+
+    def record_start(params, observations, mask, context, start=None, **kwargs):
+        starts.append(start is not None)
+        return infer_state(params, observations, mask, context, start, **kwargs)
+
+    monkeypatch.setattr(model, "_infer_state", record_start)
+    model.fit(y, random_state=0)
+    assert starts == [False, True, True, False]
+    for fitted, inferred in zip(model.posterior, model.infer(y)):
+        npt.assert_allclose(fitted, inferred, rtol=1e-6, atol=1e-8)
 
 
 def test_single_sequence_broadcast_masks():

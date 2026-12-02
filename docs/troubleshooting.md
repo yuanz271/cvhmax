@@ -13,20 +13,19 @@
   keeps the process noise positive definite. The dynamics form
   `Q = K(0) - K(t) K(0)^{-1} K(t)^H`, a difference of nearly equal covariances,
   which loses positive definiteness in float32 when `s=0` and `dt` is small
-  relative to `rho`; a Gaussian or ARD fit then stops with `FloatingPointError`,
-  which is raised when the fitted readout parameters go non-finite. The returned
-  posterior is not checked, so a Poisson fit at a fixed precision can instead
-  report `converged_ = False` with a non-finite `posterior`; treat that as a
-  failed fit. `JAX_ENABLE_X64=1` removes the constraint by computing
+  relative to `rho`; the fit then stops with `FloatingPointError` on the
+  iteration where the posterior or the fitted readout goes non-finite.
+  `JAX_ENABLE_X64=1` removes the constraint by computing
   the kernel blocks in float64, and the benchmark and examples reach the same
   accuracy in either precision, with roundoff about `1e-7` instead of `1e-16`.
   Note that `utils.TAU = 1e-6` is only eight float32 epsilons.
 - On an accelerator, float32 matmuls default to a reduced-precision mode (TF32
   on CUDA). The kernel dynamics are computed at full precision regardless, so
   process noise stays positive definite, but the rest of the pipeline inherits
-  TF32 rounding (around `1e-3` relative). Set
-  `JAX_DEFAULT_MATMUL_PRECISION=highest` there if you need float32 to match the
-  float64 results within the tolerances the test suite uses, or stay in float64.
+  TF32 rounding (around `1e-3` relative). Under default TF32 rounding, the
+  default `cvi_tol=1e-3` may not trigger inner early stopping on order-1+
+  models; set `JAX_DEFAULT_MATMUL_PRECISION=highest` (recommended for GPU
+  float32) or raise `cvi_tol`, or stay in float64.
 - CVHM applies correlation scaling internally; retain this transformation
   when implementing custom filtering or kernel code because it improves
   conditioning of derivative-state covariance blocks.
@@ -46,8 +45,11 @@
   affected time steps.
 - Start with smaller `max_iter`/`cvi_iter` and gradually increase. Convergence
   detection is mandatory; adjust the positive `tol`, `min_iter`, and
-  `convergence_patience` settings and inspect `model.converged_` and
-  `model.n_iter_`. Held-out metrics are not used as the stopping criterion.
+  `convergence_patience` settings and inspect `model.converged_`,
+  `model.n_iter_`, and `model.history_`. The progress bar shows the readout
+  score and the convergence metric (`Change`) of each iteration; when a fit
+  does not converge, `history_` shows which compared quantity keeps it above
+  `tol`. Held-out metrics are not used as the stopping criterion.
 
 ## Training progress shows `Readout score n/a`
 
@@ -57,5 +59,5 @@ unpenalized negative expected log-likelihood per observed time step; for ARD,
 it is the conditional evidence plus the precision-prior term
 (Laplace-approximated for Poisson). These scores
 have different scales and directions and should not be compared across
-loading kinds. Inspect fitted parameters and posterior moments rather than treating
-`n/a` as a posterior-finiteness check.
+loading kinds. Non-finite posterior moments, loadings, or biases raise
+`FloatingPointError`; the ridge score itself is not checked.

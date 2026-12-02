@@ -1,6 +1,6 @@
 from typing import override
 
-from jax import Array, numpy as jnp
+from jax import Array, numpy as jnp, vmap
 
 from .cvi import CVI, fa_init, initialization_data
 from .readout import (
@@ -32,17 +32,21 @@ class Gaussian(CVI):
         J: Array,
         lr: float,
     ) -> tuple[Array, Array]:
-        """Return unmodified pseudo-observations for Gaussian readouts.
+        """Return the exact observation information for the current readout.
 
-        Gaussian readouts are conjugate so pseudo-observations are fully
-        determined by ``initialize_info``.  All arrays are in latent space.
+        A Gaussian readout is conjugate, so its information depends on the
+        readout parameters alone and is the CVI fixed point for any ``lr``; the
+        posterior and the previous pseudo-observations are not needed. It is
+        recomputed rather than passed through so that pseudo-observations
+        carried from an earlier readout are replaced. All arrays are in latent
+        space.
 
         Returns
         -------
         tuple[Array, Array]
-            Same pseudo-observation parameters ``(j, J)``.
+            Pseudo-observation parameters ``(j, J)`` for ``params``.
         """
-        return j, J
+        return vmap(cls.initialize_info, in_axes=(None, 0, 0))(params, y, valid_y)
 
     @classmethod
     @override
@@ -135,7 +139,8 @@ class Gaussian(CVI):
     @classmethod
     @override
     def check_params(cls, params: Params, n_features: int) -> None:
-        """Validate a caller-supplied diagonal observation covariance."""
+        """Validate a caller-supplied readout, including its diagonal covariance."""
+        super().check_params(params, n_features)
         R = jnp.asarray(params.R)
         if R.shape != (n_features, n_features):
             raise ValueError("Gaussian R must have shape (features, features)")

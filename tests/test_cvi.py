@@ -26,7 +26,8 @@ from cvhmax.readout import (
     loading_settings,
     resolve_alpha,
 )
-from cvhmax.cvhm import CVHM, lift
+from cvhmax.cvhm import CVHM
+from cvhmax.inference import lift
 from cvhmax.hm import HidaMatern
 
 from .helpers import ATOL_TIGHT, RTOL_TIGHT, X64_ENABLED, sample_gp_latents
@@ -465,21 +466,23 @@ def test_poisson_update_pseudo_preserves_unequal_loading_gains():
     npt.assert_allclose(actual_J[0, 0, 0, 0], precision, rtol=1e-6, atol=1e-6)
 
 
-def test_gaussian_update_pseudo_noop():
-    """Gaussian.update_pseudo returns its inputs unchanged."""
-    K = 3
-    T = 10
-    j = jnp.ones((1, T, K))
-    J = jnp.tile(jnp.eye(K), (1, T, 1, 1))
-    m = jnp.zeros((1, T, K))
-    V = jnp.tile(jnp.eye(K), (1, T, 1, 1))
-    y = jnp.zeros((1, T, 5))
-    valid_y = jnp.ones((1, T, 5), dtype=bool)
-    params = Params(C=jnp.ones((5, K)), d=jnp.zeros(5), R=jnp.eye(5))
+def test_gaussian_update_pseudo_is_the_exact_information_for_the_readout():
+    """Carried pseudo-observations, the posterior, and ``lr`` do not enter it."""
+    rng = np.random.default_rng(0)
+    K, T, N = 3, 10, 5
+    y = jnp.asarray(rng.normal(size=(2, T, N)))
+    valid_y = jnp.asarray(rng.random((2, T, N)) > 0.2)
+    params = Params(C=jnp.asarray(rng.normal(size=(N, K))), d=jnp.asarray(rng.normal(size=N)),
+                    R=jnp.diag(jnp.asarray(rng.uniform(0.5, 2.0, size=N))))
+    stale_j = jnp.asarray(rng.normal(size=(2, T, K)))
+    stale_J = jnp.tile(5.0 * jnp.eye(K), (2, T, 1, 1))
+    m = jnp.asarray(rng.normal(size=(2, T, K)))
+    V = jnp.tile(jnp.eye(K), (2, T, 1, 1))
 
-    j_out, J_out = Gaussian.update_pseudo(params, y, valid_y, m, V, j, J, 0.1)
-    npt.assert_array_equal(np.asarray(j_out), np.asarray(j))
-    npt.assert_array_equal(np.asarray(J_out), np.asarray(J))
+    j_out, J_out = Gaussian.update_pseudo(params, y, valid_y, m, V, stale_j, stale_J, 0.1)
+    j_exact, J_exact = jax.vmap(Gaussian.initialize_info, in_axes=(None, 0, 0))(params, y, valid_y)
+    npt.assert_array_equal(np.asarray(j_out), np.asarray(j_exact))
+    npt.assert_array_equal(np.asarray(J_out), np.asarray(J_exact))
 
 
 def test_poisson_cvi_gradient_direction(rng):

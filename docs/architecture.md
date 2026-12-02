@@ -92,11 +92,16 @@ The warm-up is a state-space operation (it uses `Af`, `Pf`) and therefore
 belongs in CVHM, not CVI.  It uses the **predicted** (one-step-ahead)
 states — not the posteriors — to avoid double-counting the current time step's
 observation.  The resulting latent moments are passed to `update_pseudo`
-with `lr=1.0` to fully replace the initial pseudo-observations.
+with the configured `lr`, so damping applies from the first update.
+
+The warm-up runs when an E-step starts afresh: on the first EM iteration,
+once after EM to compute the final posterior, and in `CVHM.infer`. Later EM
+iterations continue from the previous E-step's pseudo-observations and
+posterior instead.
 
 For conjugate readouts (Gaussian) the warm-up is idempotent because
-`update_pseudo` returns the same pseudo-observations regardless of the
-posterior.
+`update_pseudo` returns the exact information for the current readout
+regardless of the posterior or the pseudo-observations it is given.
 
 ## Observation Model Interface
 

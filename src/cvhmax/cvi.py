@@ -7,6 +7,7 @@ from jax import Array, numpy as jnp
 from .readout import (
     NONFINITE_EVIDENCE,
     NONFINITE_PRECISION,
+    NONFINITE_READOUT,
     READOUT_OK,
     Loading,
     Params,
@@ -171,22 +172,31 @@ class CVI:
         """Failure code for a freshly fitted readout; ``READOUT_OK`` when healthy.
 
         Called inside the jitted M-step, so it must be array-valued. The base
-        checks what every ARD fit shares, the precisions and the evidence; a
-        readout with fitted noise adds its own checks on top.
+        checks that the loadings and biases are finite for every loading kind,
+        and for ARD also the precisions and the evidence; a readout with fitted
+        noise adds its own checks on top. Outside ARD the score is not checked;
+        it is NaN by design for closed-form and fixed fits.
         """
-        if loading != "ard":
-            return jnp.asarray(READOUT_OK)
-        alpha = fitted_alpha(params)
-        bad_precision = jnp.any(~jnp.isfinite(alpha) | (alpha <= 0))
-        return jnp.where(
-            bad_precision,
-            NONFINITE_PRECISION,
-            jnp.where(~jnp.isfinite(score), NONFINITE_EVIDENCE, READOUT_OK),
-        )
+        finite_readout = jnp.all(jnp.isfinite(params.C)) & jnp.all(jnp.isfinite(params.d))
+        code = jnp.asarray(READOUT_OK)
+        if loading == "ard":
+            alpha = fitted_alpha(params)
+            bad_precision = jnp.any(~jnp.isfinite(alpha) | (alpha <= 0))
+            code = jnp.where(
+                bad_precision,
+                NONFINITE_PRECISION,
+                jnp.where(~jnp.isfinite(score), NONFINITE_EVIDENCE, READOUT_OK),
+            )
+        return jnp.where(finite_readout, code, NONFINITE_READOUT)
 
     @classmethod
     def check_params(cls, params: Params, n_features: int) -> None:
-        """Validate caller-supplied readout parameters; none by default."""
+        """Validate caller-supplied readout parameters: finite loadings and biases.
+
+        Readouts with further parameters extend this check.
+        """
+        if not bool(jnp.all(jnp.isfinite(params.C)) & jnp.all(jnp.isfinite(params.d))):
+            raise ValueError("params.C and params.d must be finite")
 
     @classmethod
     def update_pseudo(

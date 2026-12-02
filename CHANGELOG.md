@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Added
+
+- `CVHM.history_`: per-iteration readout score, convergence metric, each
+  compared change (`gram_change`, `bias_change`, `noise_change`, and for ARD
+  `loading_change` and `log_alpha_change`), and inner E-step diagnostics
+  (`cvi_iter`, `cvi_change`). The progress bar also shows the metric as
+  `Change`.
+- Inner CVI early stopping via `CVHM.cvi_tol` (default `1e-3`): E-steps stop
+  once the largest per-time relative change in posterior mean and covariance
+  falls to or below `cvi_tol`, up to `cvi_iter` (default `50`). `CVHM.infer`
+  also accepts per-call `max_iter`, `tol`, and `lr` overrides without mutating
+  the model.
+
+### Changed
+
+- Changed default CVI step size `lr` from `1.0` to `0.5` and raised the default
+  `cvi_iter` cap from `20` to `50` (with `cvi_tol = 1e-3` early stopping, easy
+  steps exit well before the cap while damped updates avoid undamped
+  oscillations on stiffer Poisson readouts). Poisson fit results change;
+  Gaussian results are unchanged.
+
+- During EM, each E-step after the first continues from the previous E-step's
+  pseudo-observations and posterior instead of restarting from
+  `initialize_info`. The final posterior still starts afresh, like `infer`, so
+  both agree on the training data under the same settings. On a 476-trial,
+  523-unit Poisson session the restarted fit did not meet `tol` in 50 iterations,
+  while the continued fit decreased its readout score monotonically and stopped
+  after 17. Poisson results change; Gaussian results are unchanged.
+- The fresh-start forward-filter warm-up now uses the configured `lr` instead
+  of hardcoded `1.0`, so damping applies from the first update.
+- `Gaussian.update_pseudo` returns the exact information for the current
+  readout instead of its input, as continued E-steps require.
+- `fit` stops with `FloatingPointError`, naming the iteration, as soon as the
+  posterior or the fitted loadings and biases become non-finite, for every
+  loading kind. Before, a ridge or fixed fit that went non-finite ran to
+  `max_iter` and returned a non-finite posterior.
+- Extracted pure jitted inference steps (`_e_step`, `_m_step`, `lift`,
+  `project`, `sde2gp`) into `cvhmax.inference` (package-root exports
+  `from cvhmax import lift, project` are unchanged) and moved `ReadoutChange` /
+  `readout_change` into `cvhmax.readout` next to `Params`.
+- Supplied `params` must have finite `C` and `d`; `CVI.check_params` checks it.
+
 ## 0.6.2
 
 ### Changed

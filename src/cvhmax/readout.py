@@ -37,10 +37,12 @@ READOUT_OK = 0
 NONFINITE_VARIANCE = 1
 NONFINITE_PRECISION = 2
 NONFINITE_EVIDENCE = 3
+NONFINITE_READOUT = 4
 FAILURE_MESSAGES = {
     NONFINITE_VARIANCE: "Gaussian observation variance became non-positive or non-finite",
     NONFINITE_PRECISION: "ARD loading precisions became non-positive or non-finite",
     NONFINITE_EVIDENCE: "ARD evidence became non-finite",
+    NONFINITE_READOUT: "readout loadings or biases became non-finite",
 }
 
 #: How the readout loadings are fitted. Keep in step with :data:`DEFAULTS`.
@@ -523,3 +525,96 @@ def ard_evidence(
         evidence = evidence + (alpha_shape - 1.0) * jnp.sum(log_alpha)
         evidence = evidence - alpha_rate * jnp.sum(jnp.exp(log_alpha))
     return evidence
+
+
+def _relative_change(value_new: Array, value_old: Array) -> Array:
+    """Normalized change between successive readout parameters.
+
+    Uses the Frobenius norm for matrices and the 2-norm for vectors,
+    normalized by ``max(1, ||reference||)``.
+    """
+    denom = jnp.maximum(jnp.linalg.norm(value_old), 1.0)
+    return jnp.linalg.norm(value_new - value_old) / denom
+
+
+class ReadoutChange(NamedTuple):
+    """Normalized changes between successive readouts, one per compared quantity.
+
+    ``loading`` and ``log_alpha`` are compared only for ARD and are ``None``
+    otherwise.
+    """
+
+    gram: Array
+    bias: Array
+    noise: Array
+    loading: Array | None = None
+    log_alpha: Array | None = None
+
+    def largest(self) -> Array:
+        """The convergence metric: the largest of the compared changes."""
+        return jnp.max(jnp.stack([value for value in self if value is not None]))
+
+    def as_history(self) -> dict[str, float]:
+        """Scalar history entries keyed by ``<quantity>_change``."""
+        out = {
+            "gram_change": float(self.gram),
+            "bias_change": float(self.bias),
+            "noise_change": float(self.noise),
+        }
+        if self.loading is not None:
+            out["loading_change"] = float(self.loading)
+        if self.log_alpha is not None:
+            out["log_alpha_change"] = float(self.log_alpha)
+        return out
+
+
+def readout_changes(
+    params_new: Params, params_old: Params, *, ard: bool = False
+) -> ReadoutChange:
+    """Return the normalized change of each compared readout quantity.
+
+    Ridge compares the loading Gram matrices modulo rotations, using a reduced
+    QR decomposition instead of feature-by-feature matrices. ARD also compares
+    the loadings in their current basis and log precisions: rotations change
+    the column-wise prior and hence relevance, even when the Gram is unchanged.
+
+    Parameters
+    ----------
+    params_new, params_old : Params
+        Successive readout parameters.
+    ard : bool, default=False
+        Include basis-sensitive loading and precision changes.
+
+    Returns
+    -------
+    ReadoutChange
+        Gram, bias, and noise changes, plus loading and log-precision changes
+        for ARD.
+    """
+    new, old = params_new.C, params_old.C
+    k = old.shape[1]
+    _, r = jnp.linalg.qr(jnp.concatenate((new - old, new + old), axis=1), mode="reduced")
+    diff, total = r[:, :k], r[:, k:]
+    gram_delta = 0.5 * (diff @ total.T + total @ diff.T)
+    scale = (jnp.linalg.norm(new) + jnp.linalg.norm(old)) * jnp.maximum(
+        1.0, jnp.linalg.norm(old)
+    )
+    changes = ReadoutChange(
+        gram=jnp.linalg.norm(gram_delta) / jnp.where(scale > 0, scale, 1.0),
+        bias=_relative_change(params_new.d, params_old.d),
+        noise=_relative_change(params_new.R, params_old.R),
+    )
+    if not ard:
+        return changes
+    alpha_new, alpha_old = params_new.alpha, params_old.alpha
+    if alpha_new is None or alpha_old is None:
+        raise ValueError("ARD convergence needs fitted loading precisions in both states")
+    return changes._replace(
+        loading=_relative_change(new, old),
+        log_alpha=jnp.max(jnp.abs(jnp.log(alpha_new) - jnp.log(alpha_old))),
+    )
+
+
+def readout_change(params_new: Params, params_old: Params, *, ard: bool = False) -> Array:
+    """Return the largest normalized readout change; see :func:`readout_changes`."""
+    return readout_changes(params_new, params_old, ard=ard).largest()
