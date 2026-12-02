@@ -174,9 +174,8 @@ class CVI:
         Called inside the jitted M-step, so it must be array-valued. The base
         checks that the loadings and biases are finite for every loading kind,
         and for ARD also the precisions and the evidence; a readout with fitted
-        noise adds its own checks on top. Outside ARD the score is not checked:
-        it is NaN by design for closed-form and fixed fits, and a gradient fit's
-        objective is finite whenever its parameters and posterior are.
+        noise adds its own checks on top. Outside ARD the score is not checked;
+        it is NaN by design for closed-form and fixed fits.
         """
         finite_readout = jnp.all(jnp.isfinite(params.C)) & jnp.all(jnp.isfinite(params.d))
         code = jnp.asarray(READOUT_OK)

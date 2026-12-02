@@ -58,5 +58,5 @@ unpenalized negative expected log-likelihood per observed time step; for ARD,
 it is the conditional evidence plus the precision-prior term
 (Laplace-approximated for Poisson). These scores
 have different scales and directions and should not be compared across
-loading kinds. A non-finite posterior or readout raises `FloatingPointError`
-instead of showing `n/a`.
+loading kinds. Non-finite posterior moments, loadings, or biases raise
+`FloatingPointError`; the ridge score itself is not checked.
