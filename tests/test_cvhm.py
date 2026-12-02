@@ -784,10 +784,6 @@ def test_cvi_early_stopping_and_infer_overrides():
     mask = jnp.ones(y.shape, dtype=bool)
     params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.asarray(0.0))
 
-    # Default GPU float32 uses TF32 (~1e-3 matmul rounding), so keep the fp32
-    # test threshold above the TF32 noise floor.
-    inner_tol = 1e-3 if X64_ENABLED else 1e-2
-    check_tol = 1e-2 if X64_ENABLED else 5e-2
     model = CVHM(
         n_components=n_latents,
         dt=dt,
@@ -795,16 +791,16 @@ def test_cvi_early_stopping_and_infer_overrides():
         params=params,
         observation="Poisson",
         cvi_iter=40,
-        cvi_tol=inner_tol,
+        cvi_tol=1e-3,
     )
     ctx = model._inference_context(1)
     stopped = model._infer_state(params, y, mask, ctx)
     full = model._infer_state(params, y, mask, ctx, cvi_tol=0.0)
     assert 1 <= int(stopped.steps) < 40
-    assert float(stopped.change) <= inner_tol
+    assert float(stopped.change) <= 1e-3
     assert int(stopped.steps) < int(full.steps)
-    np.testing.assert_allclose(stopped.state.m, full.state.m, rtol=check_tol, atol=check_tol)
-    np.testing.assert_allclose(stopped.state.V, full.state.V, rtol=check_tol, atol=check_tol)
+    np.testing.assert_allclose(stopped.state.m, full.state.m, rtol=1e-2, atol=1e-2)
+    np.testing.assert_allclose(stopped.state.V, full.state.V, rtol=1e-2, atol=1e-2)
 
     # Conjugate Gaussian settles in one check with zero change.
     g_params = Params(C=jnp.asarray(C), d=jnp.asarray(d), R=jnp.eye(n_features))
@@ -828,7 +824,7 @@ def test_cvi_early_stopping_and_infer_overrides():
         model.infer(y, max_iter=5, tol=0.0, lr=0.5), explicit.infer(y)
     ):
         np.testing.assert_allclose(actual, expected, rtol=ATOL_TIGHT, atol=ATOL_TIGHT)
-    assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, inner_tol, 0.5)
+    assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, 1e-3, 0.5)
 
     # Fresh-start warm-up obeys lr (visible with zero subsequent CVI iterations).
     undamped_warmup = model.infer(y, max_iter=0, lr=1.0)[0]

@@ -20,12 +20,12 @@
   accuracy in either precision, with roundoff about `1e-7` instead of `1e-16`.
   Note that `utils.TAU = 1e-6` is only eight float32 epsilons.
 - On an accelerator, float32 matmuls default to a reduced-precision mode (TF32
-  on CUDA). The kernel dynamics are computed at full precision regardless, so
-  process noise stays positive definite, but the rest of the pipeline inherits
-  TF32 rounding (around `1e-3` relative). Under default TF32 rounding, the
-  default `cvi_tol=1e-3` may not trigger inner early stopping on order-1+
-  models; set `JAX_DEFAULT_MATMUL_PRECISION=highest` (recommended for GPU
-  float32) or raise `cvi_tol`, or stay in float64.
+  on CUDA). `CVHM.fit`, `CVHM.infer`, `filtering.predict`, and the kernel
+  dynamics all pin full IEEE-754 matmul precision (`"highest"`) internally, so
+  fitting and inference do not require `JAX_DEFAULT_MATMUL_PRECISION=highest`.
+  Standalone low-level helpers (such as `sequence_info_repr`) still inherit
+  JAX's default matmul precision unless you set that environment variable or
+  use `jax.default_matmul_precision("highest")`.
 - CVHM applies correlation scaling internally; retain this transformation
   when implementing custom filtering or kernel code because it improves
   conditioning of derivative-state covariance blocks.
