@@ -57,6 +57,79 @@ matched the float64 800-step reference to within `3e-6` in mean and `1e-6` in
 covariance on these four trials. It is not the current `infer` implementation,
 and this single comparison does not guarantee convergence on other data.
 
+## Ordered checks: convergence, speed, consistency, annealing
+
+### Independent variational reference
+
+For a single Poisson count with one latent, prior variance `P`, loading `c`,
+intercept `d`, and count `y`, a Gaussian approximation with mean `m` and
+variance `v` has the stationary equations
+`r = exp(c*m + d + c*c*v/2)`, `m = P*c*(y-r)`, and
+`v = 1/(1/P + c*c*r)`. Eliminating `m` and `v` gives a strictly monotone
+scalar equation in `log(r)`; its root is an independent reference for the
+Gaussian variational optimum, not the true non-Gaussian posterior. The
+negative Gaussian ELBO is strictly convex in `(m, v)` for this case with the
+rate cap inactive at the optimum.
+
+Six scalar synthetic cases were checked in float64 against this reference.
+In the case `P=1.00001, c=4, d=-3, y=10`, the reference is
+`m=1.3045, v=0.0064192`. Current fresh inference (`lr=1`) has absolute mean
+error about 24 after 20 steps, 4.4 after 100, and `4e-12` after 500. The
+prototype with fixed `lr=0.5` on both warm-up and inner updates has mean
+error `5e-5` after 20; the candidate `lr_t=0.5/sqrt(t+1)` has errors 0.83,
+0.0013, and `6e-8` at 20, 100, and 500 steps. The manually evaluated current
+path was checked against public `infer` on this fixture. These are selected
+fixtures, not general convergence guarantees.
+
+### Held-out convergence and speed
+
+On all 12 held-out W_160429 trials from the above split, with the same fixed
+readout, the 400- versus 800-step float64 `lr=0.1` references differ by at
+most `5e-6` in mean and `3.3e-6` in covariance (per-trial relative Frobenius
+norms on observed bins). They are settled CVI approximations, not ground
+truth.
+
+Float32 GPU results at equal step counts, with an L40S and full matmul
+precision, are below. Errors are the maximum across held-out trials of those
+per-trial relative errors against the 800-step reference. Prototype warm-up
+uses the same damping as the first inner update; the current method uses its
+existing undamped warm-up. Timings are cumulative, include initial tracing and
+compilation, and are single runs.
+
+| Method | Steps | Max mean error | Max covariance error | Time |
+|---|---:|---:|---:|---:|
+| Current `lr=1` | 20 / 100 / 500 | 1.41 / 0.54 / 0.060 | 0.37 / 0.34 / 0.31 | 7.9 / 21.7 / 90.5 s |
+| Fixed `lr=0.5` | 20 / 100 / 500 | 0.27 / 0.0015 / 0.0019 | 0.12 / 0.021 / 0.028 | 5.7 / 19.6 / 88.4 s |
+| Fixed `lr=0.1` | 20 / 100 / 500 | 0.90 / 0.41 / `4e-6` | 0.72 / 0.18 / `1e-6` | 5.6 / 19.5 / 88.4 s |
+| `0.5/sqrt(t+1)` | 20 / 100 / 500 | 0.86 / 0.41 / 0.0020 | 0.62 / 0.19 / 0.0015 | 5.6 / 19.5 / 88.3 s |
+
+At 500 steps the maximum per-time normalized undamped site residuals were
+approximately 694, 12.5, `2.9e-4`, and 0.023, respectively. Small posterior
+changes are not themselves a guarantee that the site fixed point is solved.
+The annealing candidate is slower than fixed `lr=0.1` on the real fixture and
+some independent scalar fixtures; it is not a proven improvement. The single
+schedule was tested as proposed, not selected by searching the session.
+
+### Training-set consistency
+
+On another fit to the same 48 training trials (`lr=0.5`, default outer
+convergence settings), `fit` reported `converged_=True` after three EM
+iterations. For four training trials, its continued posterior and fresh
+`infer` use the identical final readout but disagree on observed bins:
+
+| Fresh `infer` steps | Per-trial mean differences from `fit` | Covariance differences |
+|---|---|---|
+| 20 | 0.32–3.50 | 0.10–0.60 |
+| 100 | 0.16–3.15 | 0.06–0.57 |
+| 500 | 0.004–1.79 | 0.032–0.43 |
+
+Against a damped 800-step float64 reference for this fixed readout, the fit's
+mean errors were 0.002–0.003 and covariance errors 0.022–0.076; the reference
+at 400 and 800 steps differed by at most `2e-5`. The fresh inference warm-up
+remains undamped even though this model's `lr=0.5`. This is a case study, not a
+claim that `fit` is exact: the outer stopping rule checks parameter change,
+not whether the inner posterior has settled.
+
 ## Long padded stretches
 
 In the full-session comparison, most full-array error and the largest posterior
