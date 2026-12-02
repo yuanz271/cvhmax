@@ -824,3 +824,8 @@ def test_cvi_early_stopping_and_infer_overrides():
     ):
         np.testing.assert_allclose(actual, expected, rtol=ATOL_TIGHT, atol=ATOL_TIGHT)
     assert (model.cvi_iter, model.cvi_tol, model.lr) == (40, 1e-3, 1.0)
+
+    # Fresh-start warm-up obeys lr (visible with zero subsequent CVI iterations).
+    undamped_warmup = model.infer(y, max_iter=0, lr=1.0)[0]
+    damped_warmup = model.infer(y, max_iter=0, lr=0.2)[0]
+    assert not np.allclose(undamped_warmup, damped_warmup)

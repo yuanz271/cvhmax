@@ -133,7 +133,7 @@ def _e_step(
         j, J = lift(jl, Jl, M)
         zp, Zp, _, _ = fwd_batch(j, J, z0, Z0)
         m, V = project(zp, Zp, M)
-        jl, Jl = cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, 1.0)
+        jl, Jl = cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, lr)
     else:
         jl, Jl = cvi.update_pseudo(
             params, y, valid_y, start.m, start.V, start.j, start.J, lr
@@ -345,10 +345,10 @@ class CVHM:
         Overrides for the loading kind's defaults, for example
         ``{"alpha": 0.5}`` or ``{"iterations": 20}``.
     lr : float, default=1.0
-        Step size for CVI pseudo-observation updates. Damping can reduce
-        oscillation, but convergence speed and stability depend on the model;
-        a nonzero step size does not change the fixed points. The fresh-start
-        forward-filter warm-up uses a full update regardless of ``lr``.
+        Step size for CVI pseudo-observation updates, including the fresh-start
+        forward-filter warm-up. Damping can reduce oscillation, but convergence
+        speed and stability depend on the model; a nonzero step size does not
+        change the fixed points.
     max_iter : int, default=100
         Maximum number of outer EM iterations.
     cvi_iter : int, default=20

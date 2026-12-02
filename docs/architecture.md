@@ -92,7 +92,7 @@ The warm-up is a state-space operation (it uses `Af`, `Pf`) and therefore
 belongs in CVHM, not CVI.  It uses the **predicted** (one-step-ahead)
 states — not the posteriors — to avoid double-counting the current time step's
 observation.  The resulting latent moments are passed to `update_pseudo`
-with `lr=1.0` to fully replace the initial pseudo-observations.
+with the configured `lr`, so damping applies from the first update.
 
 The warm-up runs when an E-step starts afresh: on the first EM iteration,
 once after EM to compute the final posterior, and in `CVHM.infer`. Later EM
