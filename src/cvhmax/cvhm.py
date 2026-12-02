@@ -391,114 +391,119 @@ class CVHM:
             random_state = secrets.randbits(32)
         if self.params is not None:
             self.cvi.check_params(self.params, y.shape[-1])
-        params = self.cvi.initialize_params(
-            y,
-            valid_y,
-            self.n_components,
-            random_state=random_state,
-            penalty=penalty(jnp.asarray(settings["alpha"]), self.n_components),
-            params=self.params,
-        )
-        alpha = resolve_alpha(self.loading, settings, params.alpha, self.n_components)
-        params = Params(C=params.C, d=params.d, R=params.R, alpha=alpha)
-        context = self._inference_context(y.shape[0])
 
-        float_dtype = jnp.result_type(1.0)
-        alpha_arg = jnp.broadcast_to(
-            jnp.asarray(settings["alpha"], dtype=float_dtype), (self.n_components,)
-        )
-        alpha_shape = (
-            jnp.asarray(settings["alpha_shape"], dtype=float_dtype)
-            if fits_ard
-            else None
-        )
-        alpha_rate = (
-            jnp.asarray(settings["alpha_rate"], dtype=float_dtype)
-            if fits_ard
-            else None
-        )
-        ard_iterations = settings["iterations"] if fits_ard else None
-
-        iteration = 0
-        patience = 0
-        converged = False
-        history: dict[str, list[float | int]] = {}
-        with training_progress() as pbar:
-            task_id = pbar.add_task(
-                "Training",
-                total=self.max_iter,
-                nell=jnp.nan,
-                nell_display="n/a",
-                change_display="n/a",
+        # Pin full IEEE matmul precision across the whole fit so float32
+        # state-space filtering and readout updates do not fall back to 10-bit
+        # TF32 on accelerators.
+        with jax.default_matmul_precision("highest"):
+            params = self.cvi.initialize_params(
+                y,
+                valid_y,
+                self.n_components,
+                random_state=random_state,
+                penalty=penalty(jnp.asarray(settings["alpha"]), self.n_components),
+                params=self.params,
             )
-            state = None
-            for step in range(self.max_iter):
-                iteration = step + 1
-                e_result = self._infer_state(params, y, valid_y, context, state)
-                state = e_result.state
-                if not bool(e_result.finite):
-                    raise FloatingPointError(
-                        f"latent posterior became non-finite at iteration {iteration}"
-                    )
-                updated, score, changes, change, failure = _m_step(
-                    params,
-                    y,
-                    valid_y,
-                    state.m,
-                    state.V,
-                    alpha_arg,
-                    alpha_shape,
-                    alpha_rate,
-                    cvi=self.cvi,
-                    loading=self.loading,
-                    ard_iterations=ard_iterations,
-                )
-                score, changes, change, failure, cvi_steps, cvi_change = jax.device_get(
-                    (score, changes, change, failure, e_result.steps, e_result.change)
-                )
-                score = float(score)
-                change = float(change)
-                entries: dict[str, float | int] = {
-                    "score": score,
-                    "change": change,
-                    **changes.as_history(),
-                    "cvi_iter": int(cvi_steps),
-                    "cvi_change": float(cvi_change),
-                }
-                for key, value in entries.items():
-                    history.setdefault(key, []).append(value)
+            alpha = resolve_alpha(self.loading, settings, params.alpha, self.n_components)
+            params = Params(C=params.C, d=params.d, R=params.R, alpha=alpha)
+            context = self._inference_context(y.shape[0])
 
-                params = updated
-                # The first iteration has no fitted predecessor, so it never passes.
-                passing = (
-                    step > 0
-                    and math.isfinite(change)
-                    and change <= self.tol
-                    and iteration >= self.min_iter
-                )
-                patience = patience + 1 if passing else 0
-                converged = passing and (patience >= self.convergence_patience)
-                pbar.update(
-                    task_id,
-                    completed=iteration,
-                    nell=score,
-                    nell_display=_display(score, ".3f"),
-                    change_display=_display(change, ".3g"),
-                )
-                if int(failure) != READOUT_OK:
-                    raise FloatingPointError(
-                        f"{FAILURE_MESSAGES[int(failure)]} at iteration {iteration}"
-                    )
-                if converged:
-                    break
-
-        # Match infer() on the training data: start the final E-step afresh,
-        # rather than carrying the warm state used during EM.
-        final = self._infer_state(params, y, valid_y, context)
-        if not bool(final.finite):
-            raise FloatingPointError(
-                "latent posterior became non-finite at the final readout"
+            float_dtype = jnp.result_type(1.0)
+            alpha_arg = jnp.broadcast_to(
+                jnp.asarray(settings["alpha"], dtype=float_dtype), (self.n_components,)
             )
+            alpha_shape = (
+                jnp.asarray(settings["alpha_shape"], dtype=float_dtype)
+                if fits_ard
+                else None
+            )
+            alpha_rate = (
+                jnp.asarray(settings["alpha_rate"], dtype=float_dtype)
+                if fits_ard
+                else None
+            )
+            ard_iterations = settings["iterations"] if fits_ard else None
+
+            iteration = 0
+            patience = 0
+            converged = False
+            history: dict[str, list[float | int]] = {}
+            with training_progress() as pbar:
+                task_id = pbar.add_task(
+                    "Training",
+                    total=self.max_iter,
+                    nell=jnp.nan,
+                    nell_display="n/a",
+                    change_display="n/a",
+                )
+                state = None
+                for step in range(self.max_iter):
+                    iteration = step + 1
+                    e_result = self._infer_state(params, y, valid_y, context, state)
+                    state = e_result.state
+                    if not bool(e_result.finite):
+                        raise FloatingPointError(
+                            f"latent posterior became non-finite at iteration {iteration}"
+                        )
+                    updated, score, changes, change, failure = _m_step(
+                        params,
+                        y,
+                        valid_y,
+                        state.m,
+                        state.V,
+                        alpha_arg,
+                        alpha_shape,
+                        alpha_rate,
+                        cvi=self.cvi,
+                        loading=self.loading,
+                        ard_iterations=ard_iterations,
+                    )
+                    score, changes, change, failure, cvi_steps, cvi_change = jax.device_get(
+                        (score, changes, change, failure, e_result.steps, e_result.change)
+                    )
+                    score = float(score)
+                    change = float(change)
+                    entries: dict[str, float | int] = {
+                        "score": score,
+                        "change": change,
+                        **changes.as_history(),
+                        "cvi_iter": int(cvi_steps),
+                        "cvi_change": float(cvi_change),
+                    }
+                    for key, value in entries.items():
+                        history.setdefault(key, []).append(value)
+
+                    params = updated
+                    # The first iteration has no fitted predecessor, so it never passes.
+                    passing = (
+                        step > 0
+                        and math.isfinite(change)
+                        and change <= self.tol
+                        and iteration >= self.min_iter
+                    )
+                    patience = patience + 1 if passing else 0
+                    converged = passing and (patience >= self.convergence_patience)
+                    pbar.update(
+                        task_id,
+                        completed=iteration,
+                        nell=score,
+                        nell_display=_display(score, ".3f"),
+                        change_display=_display(change, ".3g"),
+                    )
+                    if int(failure) != READOUT_OK:
+                        raise FloatingPointError(
+                            f"{FAILURE_MESSAGES[int(failure)]} at iteration {iteration}"
+                        )
+                    if converged:
+                        break
+
+            # Match infer() on the training data: start the final E-step afresh,
+            # rather than carrying the warm state used during EM.
+            final = self._infer_state(params, y, valid_y, context)
+            if not bool(final.finite):
+                raise FloatingPointError(
+                    "latent posterior became non-finite at the final readout"
+                )
         self.params = params
         self.latent = (final.z, final.Z)
         self.posterior = (final.state.m, final.state.V)
@@ -659,16 +664,17 @@ class CVHM:
         )
         y, valid_y = _prepare_observations(y, valid_y)
         self.cvi.check_params(self.params, y.shape[-1])
-        context = self._inference_context(y.shape[0])
-        result = self._infer_state(
-            self.params,
-            y,
-            valid_y,
-            context,
-            cvi_iter=steps,
-            cvi_tol=inner_tol,
-            lr=step_lr,
-        )
+        with jax.default_matmul_precision("highest"):
+            context = self._inference_context(y.shape[0])
+            result = self._infer_state(
+                self.params,
+                y,
+                valid_y,
+                context,
+                cvi_iter=steps,
+                cvi_tol=inner_tol,
+                lr=step_lr,
+            )
         return result.state.m, result.state.V
 
     def transform(self, y: Array, valid_y: Array):

@@ -22,12 +22,17 @@
 
 from functools import partial
 
+import jax
 from jax import Array, lax, numpy as jnp
 from jax.numpy.linalg import multi_dot, solve
 
 
 def predict(z, Z, F, P):
     """Run the information filter prediction step.
+
+    Pinned to full matmul precision: repeated information-matrix products and
+    solves lose positive-definiteness under reduced-precision float32 matmuls
+    (TF32 on CUDA).
 
     Parameters
     ----------
@@ -45,11 +50,12 @@ def predict(z, Z, F, P):
     tuple[Array, Array]
         Predicted information vector and matrix.
     """
-    M = solve(F.T, solve(F.T, Z.T).T)
-    C = solve((M + P).T, M.T).T
-    L = jnp.eye(C.shape[0]) - C
-    Zp = multi_dot((L, M, L.T)) + multi_dot((C, P, C.T))
-    zp = L @ solve(F.T, z)
+    with jax.default_matmul_precision("highest"):
+        M = solve(F.T, solve(F.T, Z.T).T)
+        C = solve((M + P).T, M.T).T
+        L = jnp.eye(C.shape[0]) - C
+        Zp = multi_dot((L, M, L.T)) + multi_dot((C, P, C.T))
+        zp = L @ solve(F.T, z)
 
     return zp, Zp
 

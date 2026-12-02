@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- Pinned full IEEE-754 matmul precision (`jax.default_matmul_precision("highest")`)
+  around `CVHM.fit`, `CVHM.infer`, and `filtering.predict` (joining kernel
+  dynamics in `hm.py`). On Ampere/Ada/Hopper GPUs, default 10-bit TF32 matmuls
+  destroyed positive-definiteness in order-2 information filtering on iteration
+  1; GPU float32 fitting and inference now run cleanly without setting
+  `JAX_DEFAULT_MATMUL_PRECISION=highest`.
+
 ## 0.6.3
 
 ### Added
