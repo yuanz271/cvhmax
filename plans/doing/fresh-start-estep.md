@@ -38,6 +38,25 @@ variance-only fix is therefore insufficient. Damping must include the
 forward-filter warm-up: leaving it undamped, then using `lr=0.5`, stayed far
 from the reference after 80 iterations on those trials.
 
+## 500-step inference timing
+
+Measured `CVHM.infer` directly on four of the held-out trials above, with shape
+`(4, 344, 521)`, `K=8`, float32, and four OpenBLAS/OMP threads. Calls were
+synchronized before timing. On an L40S GPU at full matmul precision, 20 steps
+took 3.7 s on a repeated call and 500 took 83 s; on CPU, they took 8.9 s and
+271 s, respectively. These are single-run timings on this dataset; compilation
+made the first 20-step call slower.
+
+More steps alone are insufficient for this readout. With the existing
+undamped warm-up and `lr=1`, at 500 steps the four observed-bin mean errors
+against the reference were approximately 0.006, 0.018, 0.039, 0.037, and
+covariance errors 0.073, 0.206, 0.284, 0.261. Errors are per-trial relative
+Frobenius norms. A prototype that damps both the initial warm-up and all
+subsequent updates to `lr=0.1` took 83 s for 500 steps on the same GPU and
+matched the float64 800-step reference to within `3e-6` in mean and `1e-6` in
+covariance on these four trials. It is not the current `infer` implementation,
+and this single comparison does not guarantee convergence on other data.
+
 ## Long padded stretches
 
 In the full-session comparison, most full-array error and the largest posterior
