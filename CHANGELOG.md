@@ -11,14 +11,13 @@
 
 ### Changed
 
-- Each E-step in `fit` now continues from the previous E-step's
+- During EM, each E-step after the first continues from the previous E-step's
   pseudo-observations and posterior instead of restarting from
-  `initialize_info`, so the truncated inner CVI loop accumulates across EM
-  iterations. Restarting kept the readout chasing posteriors that never
-  converged; on a 476-trial, 523-unit Poisson session the restarted fit did not
-  meet `tol` in 50 iterations, while the continued fit decreased monotonically
-  and stopped after 17. Poisson results change; Gaussian results are unchanged.
-  `CVHM.infer` still starts afresh.
+  `initialize_info`. The final posterior still starts afresh, like `infer`, so
+  both agree on the training data under the same settings. On a 476-trial,
+  523-unit Poisson session the restarted fit did not meet `tol` in 50 iterations,
+  while the continued fit decreased its readout score monotonically and stopped
+  after 17. Poisson results change; Gaussian results are unchanged.
 - `Gaussian.update_pseudo` returns the exact information for the current
   readout instead of its input, as continued E-steps require.
 - `fit` stops with `FloatingPointError`, naming the iteration, as soon as the

@@ -94,9 +94,10 @@ states — not the posteriors — to avoid double-counting the current time step
 observation.  The resulting latent moments are passed to `update_pseudo`
 with `lr=1.0` to fully replace the initial pseudo-observations.
 
-The warm-up runs only when an E-step starts afresh: on the first EM
-iteration and in `CVHM.infer`. Later EM iterations continue from the previous
-E-step's pseudo-observations and posterior instead.
+The warm-up runs when an E-step starts afresh: on the first EM iteration,
+once after EM to compute the final posterior, and in `CVHM.infer`. Later EM
+iterations continue from the previous E-step's pseudo-observations and
+posterior instead.
 
 For conjugate readouts (Gaussian) the warm-up is idempotent because
 `update_pseudo` returns the exact information for the current readout

@@ -112,10 +112,12 @@ schedule was tested as proposed, not selected by searching the session.
 
 ### Training-set consistency
 
-On another fit to the same 48 training trials (`lr=0.5`, default outer
-convergence settings), `fit` reported `converged_=True` after three EM
-iterations. For four training trials, its continued posterior and fresh
-`infer` use the identical final readout but disagree on observed bins:
+In the warm-final-posterior experiment, a fit to the same 48 training trials
+(`lr=0.5`, default outer convergence settings) reported `converged_=True`
+after three EM iterations. For four training trials, its continued posterior
+and fresh `infer` used the identical final readout but disagreed on observed
+bins. This comparison characterizes the warm-final variant; the current
+`fit` instead starts its final E-step afresh to match `infer`:
 
 | Fresh `infer` steps | Per-trial mean differences from `fit` | Covariance differences |
 |---|---|---|
@@ -155,3 +157,22 @@ be tested against both the held-out session and small synthetic fixtures; the
 maximum budget must be visible to callers. Do not select an iterate using the
 readout score or claim ELBO monotonicity. Keep `fit`'s `lr` and E-step behavior
 separate from any fresh-inference policy.
+
+## Literature on step size
+
+- Khan and Lin, *Conjugate-Computation Variational Inference* (AISTATS 2017),
+  [Theorem 1 and equation 12](https://arxiv.org/html/1703.04265v2), derive a
+  natural-parameter site update that averages the previous site and the new
+  expected-likelihood gradient with step size `beta_t`. With exact gradients
+  and `beta_t=1`, they identify NC-VMP as a special case. Their convergence
+  discussion is conditional on regularity and step-size assumptions; it does
+  not establish a universally safe learning rate for this implementation.
+- Knowles and Minka, *Non-conjugate Variational Message Passing* (NeurIPS
+  2011), [section 3](https://papers.nips.cc/paper/4407-non-conjugate-variational-message-passing-for-multinomial-and-binary-regression),
+  show the link between fixed points and variational stationarity and note
+  that the fixed-point updates need not improve the objective at every step;
+  they report convergence problems requiring damping.
+
+No literature-derived schedule has yet been selected for this model. The
+Poisson implementation's capped exponential and finite-iteration E-step are
+additional details to account for before applying generic convergence claims.

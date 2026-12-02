@@ -36,16 +36,16 @@ restarting, and the truncated E-step does not discard earlier progress. Restarti
 every E-step from `initialize_info` made the readout chase posteriors that never
 converged: on a 476-trial, 523-unit Poisson session the restarted fit oscillated
 without meeting `tol` within 50 iterations, while the continued fit decreased
-its readout score monotonically and stopped after 17. The final posterior is
-computed the same way. `CVHM.infer` has no previous E-step to continue from and
-starts afresh, so on new data it needs more `cvi_iter` to reach the same
-accuracy. For the built-in Gaussian readout, `update_pseudo` recomputes the
-exact observation information for the current readout, so `cvi_iter=0` gives
-the same posterior.
+its readout score monotonically and stopped after 17. After EM, `fit` starts a
+fresh E-step at the final readout, using the same procedure as `CVHM.infer`,
+so the stored posterior matches inference on the training data. A fixed number
+of steps does not guarantee that either fresh E-step has settled.
 
-Undamped steps (`lr=1`) converge fastest from a fresh start but can settle into
-a period-2 oscillation of the posterior near a fixed point; `lr<1` removes it
-at the cost of slower convergence.
+For the built-in Gaussian readout, `update_pseudo` recomputes the exact
+observation information for the current readout, so `cvi_iter=0` gives the
+same posterior. For Poisson, CVI iterations refine the non-conjugate
+approximation. `lr` controls their step size; damping can reduce oscillation,
+but its effect on stability and convergence speed depends on the problem.
 
 ```
 CVHM loop:

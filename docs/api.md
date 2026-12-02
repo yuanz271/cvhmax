@@ -64,9 +64,12 @@ are rejected. `loading_config` is written as finite JSON
 primitives, so a numpy or JAX `alpha` becomes a list with its logical shape
 preserved.
 After fitting, `CVHM.posterior` and `CVHM.latent` describe the same posterior
-under the final readout parameters. `CVHM.infer(...)` recomputes the GP
-posterior without updating fitted parameters. See `serialization.md` for the
-archive format and compatibility policy.
+under the final readout parameters. The final E-step starts afresh with the
+same procedure and settings as `CVHM.infer(...)`; inference on the training
+data therefore matches `CVHM.posterior` up to numerical precision. A fixed
+number of CVI iterations does not guarantee that a non-conjugate posterior has
+settled. `infer` does not update fitted parameters. See `serialization.md` for
+the archive format and compatibility policy.
 
 ## CVI and Readouts
 

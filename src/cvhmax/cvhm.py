@@ -311,20 +311,17 @@ class CVHM:
         Overrides for the loading kind's defaults, for example
         ``{"alpha": 0.5}`` or ``{"iterations": 20}``.
     lr : float, default=1.0
-        Step size of the CVI update of the pseudo-observations. The fixed point
-        does not depend on it. Undamped steps converge fastest from a fresh
-        start but can settle into a period-2 oscillation of the posterior; a
-        step of ``0.5`` maps an undamped rate ``lambda`` to ``(1 + lambda) / 2``,
-        which is stable for ``lambda`` in ``(-3, 1)`` at the cost of slower
-        convergence.
+        Step size for CVI pseudo-observation updates. Damping can reduce
+        oscillation, but convergence speed and stability depend on the model;
+        a nonzero step size does not change the fixed points. The fresh-start
+        forward-filter warm-up uses a full update regardless of ``lr``.
     max_iter : int, default=100
         Maximum number of outer EM iterations.
     cvi_iter : int, default=20
-        Fixed number of inner CVI smoothing iterations per EM step. During
-        :meth:`fit` each E-step continues from where the previous one ended, so
-        the iterations accumulate across EM steps; :meth:`infer` on new data
-        starts afresh. The built-in Gaussian readout requires no refinement, so
-        0 is sufficient for it.
+        Fixed number of inner CVI smoothing iterations per E-step. During EM,
+        each E-step after the first continues from the previous one. The final
+        posterior and :meth:`infer` start afresh with this same iteration
+        count. Gaussian readouts require no refinement, so 0 is sufficient.
     tol : float, default=0.05
         Convergence tolerance on the readout-parameter change.
     min_iter : int, default=2
@@ -670,7 +667,9 @@ class CVHM:
                 if converged:
                     break
 
-        z, Z, state = self._infer_state(params, y, valid_y, context, state)
+        # Match infer() on the training data: start the final E-step afresh,
+        # rather than carrying the warm state used during EM.
+        z, Z, state = self._infer_state(params, y, valid_y, context)
         m, V = state.m, state.V
         if not bool(jnp.all(jnp.isfinite(m)) & jnp.all(jnp.isfinite(V))):
             raise FloatingPointError(

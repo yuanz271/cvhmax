@@ -314,21 +314,29 @@ def test_broadcast_masks_and_final_posterior(observation):
     model.fit(y, valid_y=mask, random_state=0)
     projected = project(*model.latent, model.latent_mask())
     fresh = model.infer(y, valid_y=mask)
-    for cached, from_state in zip(model.posterior, projected):
+    for cached, from_state, inferred in zip(model.posterior, projected, fresh):
         npt.assert_allclose(cached, from_state, rtol=1e-6, atol=1e-8)
-    if observation == "Gaussian":
-        # Conjugate: every E-step is exact, so a fresh one reproduces the fit's.
-        for cached, inferred in zip(model.posterior, fresh):
-            npt.assert_allclose(cached, inferred, rtol=1e-6, atol=1e-8)
-    else:
-        # The fit's E-steps continue one another; a fresh one starts over, so the
-        # fitted posterior is the closer of the two to the converged posterior.
-        converged = _model(observation)
-        converged.params, converged.cvi_iter = model.params, 500
-        reference = converged.infer(y, valid_y=mask)[0]
-        def error(mean):
-            return float(jnp.linalg.norm(mean - reference))
-        assert error(model.posterior[0]) < 0.5 * error(fresh[0])
+        npt.assert_allclose(cached, inferred, rtol=1e-6, atol=1e-8)
+
+
+def test_fit_warm_starts_em_but_restarts_final_inference(monkeypatch):
+    """Only the intermediate EM E-steps carry the preceding state."""
+    rng = np.random.default_rng(5)
+    y = jnp.asarray(rng.poisson(3, size=(2, 6, 3)), dtype=float)
+    model = _model("Poisson")
+    model.min_iter = model.max_iter = 3
+    infer_state = model._infer_state
+    starts = []
+
+    def record_start(params, observations, mask, context, start=None):
+        starts.append(start is not None)
+        return infer_state(params, observations, mask, context, start)
+
+    monkeypatch.setattr(model, "_infer_state", record_start)
+    model.fit(y, random_state=0)
+    assert starts == [False, True, True, False]
+    for fitted, inferred in zip(model.posterior, model.infer(y)):
+        npt.assert_allclose(fitted, inferred, rtol=1e-6, atol=1e-8)
 
 
 def test_single_sequence_broadcast_masks():
