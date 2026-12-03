@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.5
+
 ### Removed
 
 - Removed `CVHM.latent` (the full state-space precision cache `(z, Z)`),
