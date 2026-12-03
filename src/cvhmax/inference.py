@@ -181,15 +181,15 @@ def _forward_predict_and_project(
     return jnp.swapaxes(m_t, 0, 1), jnp.swapaxes(V_t, 0, 1)
 
 
-def _smooth_lifted(
-    jl: Array, Jl: Array, context: _InferenceContext, emit: Any
+def _smooth_and_project(
+    jl: Array, Jl: Array, context: _InferenceContext
 ) -> tuple[Array, Array]:
-    """Smooth latent pseudo-observations, lifting per step and applying ``emit`` on merge.
+    """Smooth latent pseudo-observations in state space and project to ``(m, V)``.
 
     Lifting ``(jl, Jl)`` one time step at a time inside the scans avoids
     materializing ``(sequences, time, L, L)`` observation precisions; fusing the
-    backward merge with ``emit(z, Z, M)`` keeps only the forward precision
-    ``Zf`` across time when projecting directly to latent moments.
+    backward merge with Cholesky projection keeps only the forward precision
+    ``Zf`` across time.
     """
     Af, Pf, Ab, Pb, z0, Z0, M = context
     jl_t = jnp.swapaxes(jl, 0, 1)
@@ -210,29 +210,16 @@ def _smooth_lifted(
         z_prev, Z_prev = state
         j_l, J_l, zf, Zf = xs
         zpb, Zpb = vmap(lambda zk, Zk: predict(zk, Zk, Ab, Pb))(z_prev, Z_prev)
-        out = emit(zf + zpb, Zf + Zpb - Z0, M)
+        m_step, V_step = vmap(_project_step, in_axes=(0, 0, None))(
+            zf + zpb, Zf + Zpb - Z0, M
+        )
         j_s, J_s = lift(j_l, J_l, M)
-        return (zpb + j_s, Zpb + J_s), out
+        return (zpb + j_s, Zpb + J_s), (m_step, V_step)
 
-    _, (out0, out1) = jax.lax.scan(
+    _, (m_t, V_t) = jax.lax.scan(
         bwd_step, (z0, Z0), (jl_t, Jl_t, zf_t, Zf_t), reverse=True
     )
-    return jnp.swapaxes(out0, 0, 1), jnp.swapaxes(out1, 0, 1)
-
-
-def _smooth_and_project(
-    jl: Array, Jl: Array, context: _InferenceContext
-) -> tuple[Array, Array]:
-    """Smooth latent pseudo-observations and project directly to ``(m, V)``."""
-    return _smooth_lifted(jl, Jl, context, vmap(_project_step, in_axes=(0, 0, None)))
-
-
-@jax.jit
-def _smooth_latent(
-    jl: Array, Jl: Array, context: _InferenceContext
-) -> tuple[Array, Array]:
-    """Compute smoothed state-space information ``(z, Z)`` from latent pseudo-observations."""
-    return _smooth_lifted(jl, Jl, context, lambda z, Z, _: (z, Z))
+    return jnp.swapaxes(m_t, 0, 1), jnp.swapaxes(V_t, 0, 1)
 
 
 def _posterior_change(

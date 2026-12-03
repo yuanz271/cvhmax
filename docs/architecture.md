@@ -86,7 +86,7 @@ m, V = sde2gp(z, Z, M)
 During E-step iterations, CVHM lifts `(j, J)` one time step at a time inside
 the forward and backward scans and fuses the backward merge with Cholesky
 projection, so only the forward-filtered state precision `Zf` is materialized
-across time; `CVHM.latent` is computed once from the final pseudo-observations.
+across time.
 
 ## Forward-Filter Warm-Up
 

@@ -21,7 +21,7 @@ from cvhmax.poisson import (
     poisson_readout_objective,
 )
 from cvhmax.cvhm import CVHM
-from cvhmax.inference import lift, project
+from cvhmax.inference import lift
 from cvhmax.hm import HidaMatern
 from cvhmax.utils import pad_sequences
 
@@ -313,10 +313,8 @@ def test_broadcast_masks_and_final_posterior(observation):
 
     mask = jnp.broadcast_to(feature_mask, y.shape).at[0, 2, 0].set(False)
     model.fit(y, valid_y=mask, random_state=0)
-    projected = project(*model.latent, model.latent_mask())
     fresh = model.infer(y, valid_y=mask)
-    for cached, from_state, inferred in zip(model.posterior, projected, fresh):
-        npt.assert_allclose(cached, from_state, rtol=1e-6, atol=1e-8)
+    for cached, inferred in zip(model.posterior, fresh):
         npt.assert_allclose(cached, inferred, rtol=1e-6, atol=1e-8)
 
 

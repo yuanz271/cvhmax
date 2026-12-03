@@ -401,7 +401,7 @@ def load(path: str | os.PathLike[str]) -> Any:
     -------
     CVHM
         Reconstructed model with fitted readout parameters (if present).
-        Posterior and latent caches are not restored.
+        The posterior cache is not restored.
     """
     from .cvhm import CVHM
 

@@ -63,14 +63,13 @@ must refer to the same variables across sequences. Sequence-specific readouts
 are not represented.
 
 `CVHM.save(path)` and `CVHM.load(path)` persist and restore model state without
-saving posterior or latent caches. The serialization uses the
+saving the posterior cache. The serialization uses the
 `get_config()`/`from_config()` protocol on both `CVHM` and `HidaMatern`. Only
 the built-in observation models and loading kinds are supported; other names
 are rejected. `loading_config` is written as finite JSON
 primitives, so a numpy or JAX `alpha` becomes a list with its logical shape
 preserved.
-After fitting, `CVHM.posterior` and `CVHM.latent` describe the same posterior
-under the final readout parameters. The final E-step starts afresh with the
+After fitting, the final E-step starts afresh with the
 same procedure and settings as `CVHM.infer(...)`; inference on the training
 data therefore matches `CVHM.posterior` up to numerical precision. A fixed
 number of CVI iterations does not guarantee that a non-conjugate posterior has
