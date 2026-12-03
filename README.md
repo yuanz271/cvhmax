@@ -43,7 +43,7 @@ With `uv`, use `uv sync --extra cuda12` for a checkout. The extra uses JAX's pip
 Run the opt-in GPU integration test with CUDA enforced (to prevent CPU fallback):
 
 ```console
-JAX_ENABLE_X64=1 JAX_PLATFORMS=cuda,cpu uv run pytest tests/test_gpu.py --run-gpu -q
+JAX_PLATFORMS=cuda,cpu uv run pytest tests/test_gpu.py --run-gpu -q
 ```
 
 ## Quickstart
@@ -83,10 +83,12 @@ Use `model.fit_transform(...)` when you only need the posterior means. The
 readout uses its fitted loading matrix directly; the fixed GP kernel amplitudes
 set the latent prior scale. `valid_y` can mask individual features and broadcast
 to the shape of `y`; time-step masks shaped `(sequences, time)` are also supported.
-Gaussian observation noise is diagonal. The inner CVI loop runs 20 iterations by
-default; `cvi_iter` adjusts the accuracy–compute tradeoff for Poisson. For the
-built-in Gaussian readout, `cvi_iter=0` gives the same posterior. For smoother
-latent trajectories, use higher-order kernels (e.g. `order=2` for Matern-5/2).
+Gaussian observation noise is diagonal. The inner CVI loop runs up to 50
+iterations by default (stopping early once posterior changes fall to or below
+`cvi_tol=1e-3`); `cvi_iter` and `cvi_tol` adjust the accuracy–compute tradeoff
+for Poisson. For the built-in Gaussian readout, `cvi_iter=0` gives the same
+posterior. For smoother latent trajectories, use higher-order kernels (e.g.
+`order=2` for Matern-5/2).
 
 `loading` chooses how the loadings are fitted. The default `"ridge"` holds a
 fixed precision. `"ard"` fits one precision per latent for Gaussian or Poisson
@@ -102,7 +104,7 @@ The Van der Pol demo compares Matérn orders 0, 1, and 2 under a frozen
 readout, holding the data, readout, and other kernel hyperparameters fixed:
 
 ```console
-JAX_ENABLE_X64=1 python examples/demo_vdp.py
+python examples/demo_vdp.py
 ```
 
 A separate demo shows ARD. It simulates two Van der Pol latents, observes them
@@ -113,22 +115,8 @@ zero, where ridge only shrinks them. It prints the ranking and writes
 `examples/demo_ard.pdf`:
 
 ```console
-JAX_ENABLE_X64=1 python examples/demo_ard.py
+python examples/demo_ard.py
 ```
-
-## Numerical stability
-
-The recommended inference path is `JAX_ENABLE_X64=1` with CVHM correlation
-scaling. `HidaMatern(s=1e-5)` is the conservative default: it represents a
-small instantaneous state-space covariance component added at zero lag and
-also regularizes the stationary solve. Positive-lag cross-covariances remain
-raw. Dynamics use Cholesky-based stationary solves with a bounded numerical
-fallback; derived process noise is symmetrized rather than eigenvalue-clipped.
-
-For static-shape JAX transformations, use `make_Ks(order)` and close over the
-integer state order. The built-in state-space implementation supports orders
-0, 1, and 2; users can supply custom kernel objects through `CVHM(kernels=...)`
-when they need other kernel families or state dimensions.
 
 ## Data model
 
