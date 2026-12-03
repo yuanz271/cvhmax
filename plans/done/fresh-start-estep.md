@@ -1,8 +1,8 @@
 # Fresh-start E-step accuracy
 
-Status: open. `fit` carries pseudo-observations between E-steps, but `infer`
-starts afresh for new sequences. Its fixed `cvi_iter` count provides no
-convergence diagnostic.
+Status: resolved in `0.6.3` (with known limitations noted below). `fit` carries
+pseudo-observations between EM E-steps, and both the final E-step and `infer`
+start afresh with damped warm-up and inner early stopping.
 
 ## W_160429: disjoint train/test probe
 
@@ -176,3 +176,32 @@ separate from any fresh-inference policy.
 No literature-derived schedule has yet been selected for this model. The
 Poisson implementation's capped exponential and finite-iteration E-step are
 additional details to account for before applying generic convergence claims.
+
+## Resolution (0.6.3)
+
+Implemented in `0.6.3` (PR #16):
+
+- The fresh-start forward-filter warm-up now uses the configured `lr` rather
+  than hardcoded `1.0`.
+- Defaults changed to `lr=0.5`, `cvi_iter=50`, and `cvi_tol=1e-3`, with inner
+  early stopping on the largest per-time relative change across both `m` and
+  `V` over all sequences.
+- `CVHM.infer(y, valid_y=None, *, max_iter=None, tol=None, lr=None)` exposes
+  per-call overrides without mutating the model; `fit` runs a fresh final
+  E-step matching `infer` and records inner `cvi_iter` and `cvi_change` in
+  `history_`.
+- Derived the local stability mechanism: for a unit with loading $c_n$, the
+  variance–rate feedback loop has gain $-\frac{1}{2} a_n q_n$ where
+  $a_n = \lambda_n c_n^\top V c_n \in (0, 1)$ and $q_n = c_n^\top V c_n$,
+  giving critical step size $\mathrm{lr} < 2 / (1 - \mu_{\min})$. On W_160429
+  ($\mu_{\min} = -7.23$, threshold `0.243`), `model.infer(..., max_iter=200,
+  lr=0.2)` settled in 112 steps with max mean/covariance error `0.0010 / 0.0007`.
+
+Deferred / accepted limitations:
+
+- `infer()` still returns `(m, V)` only and does not expose whether `max_iter`
+  was reached without meeting `tol`.
+- Extreme readouts with $\mu_{\min} < -3$ still require an explicit `lr`
+  override rather than an adaptive damping rule.
+- Propagation conditioning over long masked/padded stretches has not been
+  tested separately from the undamped cold-start overshoot.
