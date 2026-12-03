@@ -61,3 +61,41 @@ it is the conditional evidence plus the precision-prior term
 have different scales and directions and should not be compared across
 loading kinds. Non-finite posterior moments, loadings, or biases raise
 `FloatingPointError`; the ridge score itself is not checked.
+
+## Capacity: how large a problem fits on one device
+
+The E-step's jitted input/output arguments scale as `trials * bins * L^2`, with
+`L = 2 * sum(kernel.nple)` and `nple = order + 1`. XLA refuses to schedule a
+computation whose arguments exceed its base limit, which on one L40S (46068 MiB)
+is **38.13 GB**; the limit is reported as
+
+```text
+The byte size of input/output arguments (68345856004) exceeds the base limit (38134192537).
+```
+
+The usable bin count follows directly:
+
+```text
+bins_max = 3.813e10 / (trials * L^2 * 4)
+```
+
+Measured on `data/graf/array_5` (148 units, 3600 trials, order 2, `tau_bins=1`,
+alpha=0.1, Poisson ridge, `max_iter=100`, seed 0, one L40S with
+`XLA_PYTHON_CLIENT_ALLOCATOR=platform`):
+
+| K | `L` | bins | jitted I/O args | bins_max | outcome |
+|---|---|---|---|---|---|
+| 8 | 48 | 256 | 8.5 GB | 1149 | fits, 3 iters, 317 s |
+| 8 | 48 | 512 | 17.0 GB | 1149 | fits, 5 iters, 445 s |
+| 8 | 48 | 1024 | 34.0 GB | 1149 | fits, 6 iters, 1001 s |
+| 16 | 96 | 256 | 34.2 GB | 287 | fits, 4 iters, 1160 s |
+| 16 | 96 | 512 | 68.3 GB | 287 | **fails**, exceeds the base limit |
+
+Both failures and successes fall on the predicted side of `bins_max`, so the
+ceiling is the base limit rather than free device memory: at K=16 / 512 bins XLA
+first rejects the schedule and then also fails an actual 63.3 GiB allocation,
+i.e. the problem does not become feasible merely by raising the limit. Reducing
+trials or `K`, or fitting in chunks over the trial axis, is what changes it.
+
+This limit is unrelated to the removed `CVHM.latent` full-state cache; shrinking
+intermediate state does not move it.
