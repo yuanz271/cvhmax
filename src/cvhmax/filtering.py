@@ -170,12 +170,17 @@ def bifilter(j, J, z0, Z0, Af, Pf, Ab, Pb) -> tuple[Array, Array]:
     tuple[Array, Array]
         Smoothed information vector and matrix.
     """
-    # Forward
-    zpf, Zpf, zf, Zf = information_filter((z0, Z0), (j, J), Af, Pf)
-    # zTp1, ZTp1 = predict(zf[-1], Zf[-1], Af, Pf)
-    # Backward
-    zpb, Zpb, zb, Zb = information_filter((z0, Z0), (j, J), Ab, Pb, reverse=True)
+    def fwd_step(state, measure):
+        zp, Zp = predict(state[0], state[1], Af, Pf)
+        z_next = zp + measure[0]
+        Z_next = Zp + measure[1]
+        return (z_next, Z_next), (z_next, Z_next)
 
-    z = zf + zpb  # assume 0 mean
-    Z = Zf + Zpb - Z0  # stationary Q
+    def bwd_step(state, xs):
+        j_t, J_t, zf_t, Zf_t = xs
+        zpb, Zpb = predict(state[0], state[1], Ab, Pb)
+        return (zpb + j_t, Zpb + J_t), (zf_t + zpb, Zf_t + Zpb - Z0)
+
+    _, (zf, Zf) = lax.scan(fwd_step, (z0, Z0), (j, J))
+    _, (z, Z) = lax.scan(bwd_step, (z0, Z0), (j, J, zf, Zf), reverse=True)
     return z, Z

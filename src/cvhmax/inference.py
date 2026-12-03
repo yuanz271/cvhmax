@@ -11,10 +11,11 @@ from typing import Any, NamedTuple
 import jax
 from jax import Array, vmap
 from jax import numpy as jnp
+from jax import scipy as jsp
 from jax.scipy.linalg import block_diag
 
 from .cvi import CVI
-from .filtering import bifilter, information_filter
+from .filtering import predict
 from .readout import Loading, Params, ReadoutChange, readout_changes
 from .utils import cho_inv, real_repr, symm
 
@@ -49,10 +50,8 @@ class _EStepState(NamedTuple):
 
 
 class _EStepResult(NamedTuple):
-    """Outputs of one E-step: state-space posterior, latent state, and inner diagnostics."""
+    """Outputs of one E-step: latent state and inner convergence diagnostics."""
 
-    z: Array
-    Z: Array
     state: _EStepState
     steps: Array
     change: Array
@@ -133,6 +132,14 @@ def project(z: Array, Z: Array, M: Array) -> tuple[Array, Array]:
     return sde2gp(z, Z, M)
 
 
+def _project_step(zk: Array, Zk: Array, M: Array) -> tuple[Array, Array]:
+    """Project one state-space information pair ``(zk, Zk)`` via Cholesky."""
+    L_chol = jnp.linalg.cholesky(Zk)
+    X = jsp.linalg.solve_triangular(L_chol, M.T, lower=True)
+    u = jsp.linalg.solve_triangular(L_chol, zk, lower=True)
+    return X.T @ u, X.T @ X
+
+
 def sde2gp(z: Array, Z: Array, M: Array) -> tuple[Array, Array]:
     """Convert information-form SDE state into GP mean and covariance.
 
@@ -151,9 +158,81 @@ def sde2gp(z: Array, Z: Array, M: Array) -> tuple[Array, Array]:
     tuple[Array, Array]
         Posterior means and covariances induced by the mask `M`.
     """
-    m = vmap(lambda zk, Zk: jnp.linalg.solve(Zk, zk[..., None])[..., 0] @ M.T)(z, Z)
-    V = vmap(vmap(lambda Zk: M @ cho_inv(Zk) @ M.T))(Z)
-    return m, V
+    return vmap(vmap(_project_step, in_axes=(0, 0, None)), in_axes=(0, 0, None))(z, Z, M)
+
+
+def _forward_predict_and_project(
+    jl: Array, Jl: Array, context: _InferenceContext
+) -> tuple[Array, Array]:
+    """Propagate initial latent info forward and project predicted priors to ``(m, V)``."""
+    Af, Pf, _, _, z0, Z0, M = context
+    jl_t = jnp.swapaxes(jl, 0, 1)
+    Jl_t = jnp.swapaxes(Jl, 0, 1)
+
+    def step(state, obs):
+        z_prev, Z_prev = state
+        j_l, J_l = obs
+        zp, Zp = vmap(lambda zk, Zk: predict(zk, Zk, Af, Pf))(z_prev, Z_prev)
+        m_step, V_step = vmap(_project_step, in_axes=(0, 0, None))(zp, Zp, M)
+        j_s, J_s = lift(j_l, J_l, M)
+        return (zp + j_s, Zp + J_s), (m_step, V_step)
+
+    _, (m_t, V_t) = jax.lax.scan(step, (z0, Z0), (jl_t, Jl_t))
+    return jnp.swapaxes(m_t, 0, 1), jnp.swapaxes(V_t, 0, 1)
+
+
+def _smooth_lifted(
+    jl: Array, Jl: Array, context: _InferenceContext, emit: Any
+) -> tuple[Array, Array]:
+    """Smooth latent pseudo-observations, lifting per step and applying ``emit`` on merge.
+
+    Lifting ``(jl, Jl)`` one time step at a time inside the scans avoids
+    materializing ``(sequences, time, L, L)`` observation precisions; fusing the
+    backward merge with ``emit(z, Z, M)`` keeps only the forward precision
+    ``Zf`` across time when projecting directly to latent moments.
+    """
+    Af, Pf, Ab, Pb, z0, Z0, M = context
+    jl_t = jnp.swapaxes(jl, 0, 1)
+    Jl_t = jnp.swapaxes(Jl, 0, 1)
+
+    def fwd_step(state, obs):
+        z_prev, Z_prev = state
+        j_l, J_l = obs
+        zp, Zp = vmap(lambda zk, Zk: predict(zk, Zk, Af, Pf))(z_prev, Z_prev)
+        j_s, J_s = lift(j_l, J_l, M)
+        z_next = zp + j_s
+        Z_next = Zp + J_s
+        return (z_next, Z_next), (z_next, Z_next)
+
+    _, (zf_t, Zf_t) = jax.lax.scan(fwd_step, (z0, Z0), (jl_t, Jl_t))
+
+    def bwd_step(state, xs):
+        z_prev, Z_prev = state
+        j_l, J_l, zf, Zf = xs
+        zpb, Zpb = vmap(lambda zk, Zk: predict(zk, Zk, Ab, Pb))(z_prev, Z_prev)
+        out = emit(zf + zpb, Zf + Zpb - Z0, M)
+        j_s, J_s = lift(j_l, J_l, M)
+        return (zpb + j_s, Zpb + J_s), out
+
+    _, (out0, out1) = jax.lax.scan(
+        bwd_step, (z0, Z0), (jl_t, Jl_t, zf_t, Zf_t), reverse=True
+    )
+    return jnp.swapaxes(out0, 0, 1), jnp.swapaxes(out1, 0, 1)
+
+
+def _smooth_and_project(
+    jl: Array, Jl: Array, context: _InferenceContext
+) -> tuple[Array, Array]:
+    """Smooth latent pseudo-observations and project directly to ``(m, V)``."""
+    return _smooth_lifted(jl, Jl, context, vmap(_project_step, in_axes=(0, 0, None)))
+
+
+@jax.jit
+def _smooth_latent(
+    jl: Array, Jl: Array, context: _InferenceContext
+) -> tuple[Array, Array]:
+    """Compute smoothed state-space information ``(z, Z)`` from latent pseudo-observations."""
+    return _smooth_lifted(jl, Jl, context, lambda z, Z, _: (z, Z))
 
 
 def _posterior_change(
@@ -182,7 +261,7 @@ def _e_step(
     *,
     cvi: type[CVI],
 ) -> _EStepResult:
-    """Infer SDE information and projected GP moments for fixed readout.
+    """Infer latent pseudo-observations and posterior moments for fixed readout.
 
     Runs up to ``cvi_iter`` inner CVI updates, stopping early once the largest
     per-time relative change in posterior mean and covariance falls to or below
@@ -193,55 +272,40 @@ def _e_step(
     previous posterior. Without it, the iterations begin from the observation
     model's initial pseudo-observations, propagated through one forward filter.
     """
-    Af, Pf, Ab, Pb, z0, Z0, M = context
-    smooth_batch = vmap(
-        lambda jk, Jk, zk0, Zk0: bifilter(jk, Jk, zk0, Zk0, Af, Pf, Ab, Pb)
-    )
     if start is None:
         jl, Jl = vmap(cvi.initialize_info, in_axes=(None, 0, 0))(params, y, valid_y)
-        fwd_batch = vmap(
-            lambda jk, Jk, zk0, Zk0: information_filter((zk0, Zk0), (jk, Jk), Af, Pf)
-        )
-        j, J = lift(jl, Jl, M)
-        zp, Zp, _, _ = fwd_batch(j, J, z0, Z0)
-        m, V = project(zp, Zp, M)
+        m, V = _forward_predict_and_project(jl, Jl, context)
         jl, Jl = cvi.update_pseudo(params, y, valid_y, m, V, jl, Jl, lr)
     else:
         jl, Jl = cvi.update_pseudo(
             params, y, valid_y, start.m, start.V, start.j, start.J, lr
         )
 
-    j, J = lift(jl, Jl, M)
-    z, Z = smooth_batch(j, J, z0, Z0)
-    m, V = project(z, Z, M)
+    m, V = _smooth_and_project(jl, Jl, context)
 
     init_carry = (
         jnp.asarray(0, dtype=jnp.int32),
         jl,
         Jl,
-        z,
-        Z,
         m,
         V,
         jnp.asarray(jnp.inf, dtype=m.dtype),
     )
 
     def cond(carry):
-        it, _, _, _, _, _, _, delta = carry
+        it, _, _, _, _, delta = carry
         return (it < cvi_iter) & ((it == 0) | ((delta > cvi_tol) & jnp.isfinite(delta)))
 
     def body(carry):
-        it, jl, Jl, _, _, m_prev, V_prev, _ = carry
+        it, jl, Jl, m_prev, V_prev, _ = carry
         njl, nJl = cvi.update_pseudo(params, y, valid_y, m_prev, V_prev, jl, Jl, lr)
-        j, J = lift(njl, nJl, M)
-        z, Z = smooth_batch(j, J, z0, Z0)
-        m, V = project(z, Z, M)
+        m, V = _smooth_and_project(njl, nJl, context)
         delta = _posterior_change(m, V, m_prev, V_prev)
-        return (it + 1, njl, nJl, z, Z, m, V, delta)
+        return (it + 1, njl, nJl, m, V, delta)
 
-    it, jl, Jl, z, Z, m, V, delta = jax.lax.while_loop(cond, body, init_carry)
+    it, jl, Jl, m, V, delta = jax.lax.while_loop(cond, body, init_carry)
     finite = jnp.all(jnp.isfinite(m)) & jnp.all(jnp.isfinite(V))
-    return _EStepResult(z, Z, _EStepState(jl, Jl, m, V), it, delta, finite)
+    return _EStepResult(_EStepState(jl, Jl, m, V), it, delta, finite)
 
 
 @partial(jax.jit, static_argnames=("cvi", "loading", "ard_iterations"))
