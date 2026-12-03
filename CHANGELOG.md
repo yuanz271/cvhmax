@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Removed
+
+- Removed `CVHM.latent` (the full state-space precision cache `(z, Z)`),
+  eliminating the end-of-fit full-state smoothing pass and its device memory
+  allocation. Callers read latent means and covariances from `CVHM.posterior`.
+
 ### Improved
 
 - Substantially reduced intermediate device memory usage during `CVHM.fit`,
@@ -11,8 +17,7 @@
     single Cholesky factorization instead of separate LU and matrix-inversion
     passes.
   - E-step warm-up, smoothing, and CVI iterations project directly to latent
-    moments per step without materializing full state-space precision arrays
-    across iterations; `CVHM.latent` is computed once at the end of `fit`.
+    moments per step without materializing full state-space precision arrays.
   - Poisson readout optimization avoids materializing per-step loading
     outer products across all time steps.
 

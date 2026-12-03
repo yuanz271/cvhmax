@@ -21,7 +21,6 @@ from .inference import (
     _invert_dynamics_noises,
     _m_step,
     _ScaledDynamics,
-    _smooth_latent,
 )
 from .readout import (
     FAILURE_MESSAGES,
@@ -507,9 +506,7 @@ class CVHM:
                 raise FloatingPointError(
                     "latent posterior became non-finite at the final readout"
                 )
-            latent = _smooth_latent(final.state.j, final.state.J, context)
         self.params = params
-        self.latent = latent
         self.posterior = (final.state.m, final.state.V)
         self.converged_ = converged
         self.n_iter_ = iteration
@@ -597,7 +594,7 @@ class CVHM:
     def save(self, path: str | PathLike[str]) -> None:
         """Save model configuration and fitted readout parameters.
 
-        Posterior and latent inference caches are intentionally excluded.
+        The posterior cache is intentionally excluded.
         The archive is a data-only format; custom kernels and observation
         models are not supported by the initial serializer.
         """
