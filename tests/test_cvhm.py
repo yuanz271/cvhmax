@@ -218,7 +218,7 @@ def test_default_poisson_cvi_refines_posterior():
     assert default.lr == 0.5
     context = default._inference_context(1)
     means = [
-        np.asarray(m._infer_state(params, y, mask, context)[2].m)
+        np.asarray(m._infer_state(params, y, mask, context).state.m)
         for m in (model(cvi_iter=5), default, model(cvi_iter=200, cvi_tol=0.0))
     ]
     reference = means[-1]
@@ -238,8 +238,8 @@ def test_gaussian_inference_does_not_require_cvi_iterations():
     default = CVHM(n_components=1, dt=0.2, kernels=[kernel])
     no_iterations = CVHM(n_components=1, dt=0.2, kernels=[kernel], cvi_iter=0)
     context = default._inference_context(1)
-    default_state = default._infer_state(params, y, mask, context)[2]
-    direct_state = no_iterations._infer_state(params, y, mask, context)[2]
+    default_state = default._infer_state(params, y, mask, context).state
+    direct_state = no_iterations._infer_state(params, y, mask, context).state
     default_moments = (default_state.m, default_state.V)
     direct_moments = (direct_state.m, direct_state.V)
     for actual, expected in zip(default_moments, direct_moments):

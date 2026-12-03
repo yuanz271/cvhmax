@@ -76,9 +76,17 @@ J_state = M.T @ J_latent @ M        # (..., K, K) → (..., L, L)
 **project** (state information → latent moments):
 ```
 m, V = sde2gp(z, Z, M)
-# m = solve(Z, z) @ M.T             # (..., L) → (..., K)
-# V = M @ inv(Z) @ M.T              # (..., L, L) → (..., K, K)
+# L_chol = cholesky(Z)
+# X = solve_triangular(L_chol, M.T)     # (..., L, K)
+# u = solve_triangular(L_chol, z)       # (..., L)
+# m = X.T @ u                           # (..., K)
+# V = X.T @ X                           # (..., K, K)
 ```
+
+During E-step iterations, CVHM lifts `(j, J)` one time step at a time inside
+the forward and backward scans and fuses the backward merge with Cholesky
+projection, so only the forward-filtered state precision `Zf` is materialized
+across time; `CVHM.latent` is computed once from the final pseudo-observations.
 
 ## Forward-Filter Warm-Up
 

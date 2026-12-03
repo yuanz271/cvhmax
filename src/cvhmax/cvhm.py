@@ -21,6 +21,7 @@ from .inference import (
     _invert_dynamics_noises,
     _m_step,
     _ScaledDynamics,
+    _smooth_latent,
 )
 from .readout import (
     FAILURE_MESSAGES,
@@ -499,13 +500,16 @@ class CVHM:
 
             # Match infer() on the training data: start the final E-step afresh,
             # rather than carrying the warm state used during EM.
+            state = None
+            e_result = None
             final = self._infer_state(params, y, valid_y, context)
             if not bool(final.finite):
                 raise FloatingPointError(
                     "latent posterior became non-finite at the final readout"
                 )
+            latent = _smooth_latent(final.state.j, final.state.J, context)
         self.params = params
-        self.latent = (final.z, final.Z)
+        self.latent = latent
         self.posterior = (final.state.m, final.state.V)
         self.converged_ = converged
         self.n_iter_ = iteration

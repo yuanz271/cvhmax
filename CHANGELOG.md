@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Improved
+
+- Substantially reduced intermediate device memory usage during `CVHM.fit`,
+  `CVHM.infer`, `bifilter`, and Poisson readout optimization (#18), allowing
+  larger sequence/time problems to run on a single device:
+  - State-to-latent projection (`sde2gp` and E-step smoothing) now reuses a
+    single Cholesky factorization instead of separate LU and matrix-inversion
+    passes.
+  - E-step warm-up, smoothing, and CVI iterations project directly to latent
+    moments per step without materializing full state-space precision arrays
+    across iterations; `CVHM.latent` is computed once at the end of `fit`.
+  - Poisson readout optimization avoids materializing per-step loading
+    outer products across all time steps.
+
 ## 0.6.4
 
 ### Fixed

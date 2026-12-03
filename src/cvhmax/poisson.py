@@ -77,17 +77,15 @@ def poisson_readout_objective(
     """
     C, d = params
     n_valid_steps = jnp.sum(jnp.any(valid_y, axis=-1))
-
-    def step_objective(y_t, mask_t, m_t, V_t):
-        lin = C @ m_t + d
-        quad = jnp.einsum("ni,in->n", C, V_t @ C.T)
-        rate = _capped_exp(lin + 0.5 * quad)
-        observed_y = jnp.where(mask_t, y_t, 0.0)
-        return jnp.sum(jnp.where(mask_t, rate - lin * observed_y, 0.0))
-
-    step_objectives = vmap(step_objective)(y, valid_y, m, V)
+    lin = m @ C.T + d[None, :]
+    # Form C_n C_n^T of shape (N, K, K) instead of per-step V_t @ C^T of shape (M, K, N).
+    CC = C[:, :, None] * C[:, None, :]
+    quad = jnp.einsum("nij,tij->tn", CC, V)
+    rate = _capped_exp(lin + 0.5 * quad)
+    observed_y = jnp.where(valid_y, y, 0.0)
+    total = jnp.sum(jnp.where(valid_y, rate - lin * observed_y, 0.0))
     # One precision per latent column, broadcast across features.
-    total = jnp.sum(step_objectives) + 0.5 * jnp.sum(penalty[1:][None, :] * C**2)
+    total = total + 0.5 * jnp.sum(penalty[1:][None, :] * C**2)
     return total / n_valid_steps
 
 

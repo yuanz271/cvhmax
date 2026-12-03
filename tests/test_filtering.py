@@ -140,3 +140,29 @@ def test_bifilter_no_observations():
     # Without observations, the smoothed information should be close to the prior
     # z should remain near zero (no data to pull it away)
     npt.assert_allclose(np.asarray(z_sm), 0.0, atol=1e-6)
+
+
+def test_bifilter_matches_explicit_information_filter_merge():
+    """Fused bifilter matches separate forward and backward information filters."""
+    rng = np.random.default_rng(17)
+    T, L = 25, 4
+    Af = jnp.eye(L) * 0.85
+    Ab = jnp.eye(L) * 0.8
+    Qf = jnp.eye(L) * 0.15 + 0.02 * jnp.ones((L, L))
+    Qb = jnp.eye(L) * 0.20 + 0.02 * jnp.ones((L, L))
+    Pf = jnp.linalg.inv(Qf)
+    Pb = jnp.linalg.inv(Qb)
+    z0 = jnp.asarray(rng.standard_normal(L) * 0.1)
+    Z0 = jnp.eye(L) * 2.0
+    j = jnp.asarray(rng.standard_normal((T, L)))
+    J_raw = rng.standard_normal((T, L, L))
+    J = jnp.einsum("tij,tkj->tik", J_raw, J_raw) + 0.5 * jnp.eye(L)
+
+    _, _, zf, Zf = information_filter((z0, Z0), (j, J), Af, Pf)
+    zpb, Zpb, _, _ = information_filter((z0, Z0), (j, J), Ab, Pb, reverse=True)
+    z_sm, Z_sm = bifilter(j, J, z0, Z0, Af, Pf, Ab, Pb)
+
+    npt.assert_allclose(np.asarray(z_sm), np.asarray(zf + zpb), rtol=RTOL_TIGHT, atol=1e-6)
+    npt.assert_allclose(
+        np.asarray(Z_sm), np.asarray(Zf + Zpb - Z0), rtol=RTOL_TIGHT, atol=1e-6
+    )

@@ -344,7 +344,7 @@ Convert to moments:
 Where it appears:
 
 - `filtering.py` — predict/update steps, `bifilter` smoother
-- `cvhm.py`, `inference.py` — initial conditions (`z0 = 0`, `Z0 = inv(Q0)`), E/M steps, `sde2gp` (`solve(Z, z)`, `inv(Z)`)
+- `cvhm.py`, `inference.py` — initial conditions (`z0 = 0`, `Z0 = inv(Q0)`), E/M steps, `sde2gp` (Cholesky solve for both `m` and `V` via `X = L⁻¹ Mᵀ`, `u = L⁻¹ z`), and per-step lifted smoother scans
 - `cvi.py`, `gaussian.py`, `poisson.py` — CVI loop inputs/outputs, pseudo-observation updates
 
 Key property: the filter update is additive.

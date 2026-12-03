@@ -30,7 +30,7 @@ from cvhmax.cvhm import CVHM
 from cvhmax.inference import lift
 from cvhmax.hm import HidaMatern
 
-from .helpers import ATOL_TIGHT, RTOL_TIGHT, X64_ENABLED, sample_gp_latents
+from .helpers import ATOL_MED, ATOL_TIGHT, RTOL_TIGHT, X64_ENABLED, sample_gp_latents
 
 # Stationarity of the Laplace MAP is a gradient-residual check; float32
 # cannot resolve it below the objective's rounding scale.
@@ -627,3 +627,61 @@ def test_gaussian_e2e(linear_gaussian_data):
 def test_loading_type_lists_exactly_the_kinds_with_defaults():
     """``Loading`` is what annotations promise; ``DEFAULTS`` is what the code accepts."""
     assert set(get_args(Loading)) == set(DEFAULTS)
+
+
+def test_poisson_objective_matches_per_step_reference(rng):
+    """Factored Poisson objective matches per-step evaluation, gradient, and Hessian."""
+    n_samples, n_features, n_latents = 64, 4, 3
+    C = jnp.asarray(0.2 * rng.standard_normal((n_features, n_latents)))
+    d = jnp.asarray(0.1 * rng.standard_normal(n_features))
+    m = jnp.asarray(0.5 * rng.standard_normal((n_samples, n_latents)))
+    V_raw = 0.2 * rng.standard_normal((n_samples, n_latents, n_latents))
+    V = jnp.einsum("tij,tkj->tik", V_raw, V_raw) + 0.1 * jnp.eye(n_latents)
+    y = jnp.asarray(rng.poisson(1.5, size=(n_samples, n_features)), dtype=m.dtype)
+    valid_y = jnp.asarray(rng.random((n_samples, n_features)) > 0.15)
+    penalty = jnp.array([0.0, 0.2, 0.4, 0.6], dtype=m.dtype)
+
+    def step_reference(params):
+        C_, d_ = params
+        def step(yt, mt_mask, mt, Vt):
+            lin = C_ @ mt + d_
+            quad = jnp.einsum("ni,in->n", C_, Vt @ C_.T)
+            rate = _capped_exp(lin + 0.5 * quad)
+            obs_y = jnp.where(mt_mask, yt, 0.0)
+            return jnp.sum(jnp.where(mt_mask, rate - lin * obs_y, 0.0))
+
+        total = jnp.sum(jax.vmap(step)(y, valid_y, m, V))
+        total = total + 0.5 * jnp.sum(penalty[1:][None, :] * C_**2)
+        return total / jnp.sum(jnp.any(valid_y, axis=-1))
+
+    with jax.default_matmul_precision("highest"):
+        val_fast, (gC_fast, gd_fast) = jax.value_and_grad(poisson_readout_objective)(
+            (C, d), y, valid_y, m, V, penalty
+        )
+        val_ref, (gC_ref, gd_ref) = jax.value_and_grad(step_reference)((C, d))
+
+    npt.assert_allclose(np.asarray(val_fast), np.asarray(val_ref), rtol=ATOL_MED, atol=ATOL_MED)
+    npt.assert_allclose(np.asarray(gC_fast), np.asarray(gC_ref), rtol=ATOL_MED, atol=ATOL_MED)
+    npt.assert_allclose(np.asarray(gd_fast), np.asarray(gd_ref), rtol=ATOL_MED, atol=ATOL_MED)
+
+    beta_0 = jnp.concatenate((d[:1], C[0]))
+    with jax.default_matmul_precision("highest"):
+        H_fast = jax.hessian(
+            lambda b: poisson_readout_objective(
+                (b[None, 1:], b[:1]), y[:, :1], valid_y[:, :1], m, V, penalty
+            )
+        )(beta_0)
+        H_ref = jax.hessian(
+            lambda b: jax.vmap(
+                lambda yt, mt, mt_, Vt: (
+                    _capped_exp(
+                        b[None, 1:] @ mt_ + b[:1] + 0.5 * (b[None, 1:] @ Vt @ b[None, 1:].T)[0, 0]
+                    )
+                    - (b[None, 1:] @ mt_ + b[:1]) * jnp.where(mt, yt, 0.0)
+                )[0]
+                * mt[0]
+            )(y[:, :1], valid_y[:, :1], m, V).sum()
+            / jnp.sum(valid_y[:, 0])
+            + 0.5 * jnp.sum(penalty[1:] * b[1:] ** 2) / jnp.sum(valid_y[:, 0])
+        )(beta_0)
+    npt.assert_allclose(np.asarray(H_fast), np.asarray(H_ref), rtol=ATOL_MED, atol=ATOL_MED)
