@@ -32,18 +32,18 @@ Requires Python 3.12+ and JAX.
 pip install git+https://github.com/yuanz271/cvhmax
 ```
 
-The default installation uses the CPU JAX backend. For an NVIDIA GPU with CUDA 12 support, install the optional `cuda12` extra:
+The default installation uses the CPU JAX backend. GPU/TPU backends are left
+to the user's environment; install the matching JAX backend alongside `cvhmax`
+following the [official JAX installation guide](https://docs.jax.dev/en/latest/installation.html)
+(for example, `pip install git+https://github.com/yuanz271/cvhmax "jax[cuda13]"`
+or `"jax[cuda12]"`).
+
+For local GPU development with `uv`:
 
 ```console
-pip install "cvhmax[cuda12]"
-```
-
-With `uv`, use `uv sync --extra cuda12` for a checkout. The extra uses JAX's pip-managed CUDA 12 plugin and runtime libraries. See the [official JAX installation guide](https://docs.jax.dev/en/latest/installation.html) for driver and platform requirements.
-
-Run the opt-in GPU integration test with CUDA enforced (to prevent CPU fallback):
-
-```console
-JAX_PLATFORMS=cuda,cpu uv run pytest tests/test_gpu.py --run-gpu -q
+uv sync --group dev
+uv pip install "jax[cuda12]"  # or "jax[cuda13]"
+JAX_PLATFORMS=cuda,cpu uv run --no-sync pytest tests/test_gpu.py --run-gpu -q
 ```
 
 ## Quickstart

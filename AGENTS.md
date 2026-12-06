@@ -52,6 +52,9 @@ float64 (`JAX_ENABLE_X64=1`) or float32 (unset or `0`, the JAX default).
 ```bash
 # Install (dev)
 uv sync --group dev
+# Optional GPU backend (keep it across runs with --no-sync, or resync with --inexact)
+uv pip install "jax[cuda12]"  # or "jax[cuda13]"
+uv run --no-sync pytest tests/test_gpu.py --run-gpu -q
 
 # Lint
 uv run ruff check src tests examples
