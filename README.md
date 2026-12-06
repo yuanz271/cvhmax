@@ -9,8 +9,8 @@ Variational latent-state inference with Hida-Matern kernels.
 - [Overview](#overview)
 - [Features](#features)
 - [Installation](#installation)
-- [Quickstart](#quickstart)
 - [Data model](#data-model)
+- [Quickstart](#quickstart)
 - [Citation](#citation)
 - [License](#license)
 
@@ -45,6 +45,18 @@ uv sync --group dev
 uv pip install "jax[cuda12]"  # or "jax[cuda13]"
 JAX_PLATFORMS=cuda,cpu uv run --no-sync pytest tests/test_gpu.py --run-gpu -q
 ```
+
+## Data model
+
+- **Observations (`y`)** -- `(sequences, time, obs_dim)` or `(time, obs_dim)`.
+- **Mask (`valid_y`)** -- binary, `1` = observed, `0` = missing/padded.
+- **Posterior mean (`m`)** -- `(sequences, time, latent_dim)`.
+- **Posterior covariance (`V`)** -- `(sequences, time, latent_dim, latent_dim)`.
+
+Sequences have independent latent trajectories but share the kernels, time step,
+and readout. Feature indices must identify the same variables across sequences.
+JAX requires rectangular arrays for batched operations -- use `pad_sequences` /
+`unpad_sequences` for variable-length sequences. See `docs/data-model.md` for details.
 
 ## Quickstart
 
@@ -117,18 +129,6 @@ zero, where ridge only shrinks them. It prints the ranking and writes
 ```console
 python examples/demo_ard.py
 ```
-
-## Data model
-
-- **Observations (`y`)** -- `(sequences, time, obs_dim)` or `(time, obs_dim)`.
-- **Mask (`valid_y`)** -- binary, `1` = observed, `0` = missing/padded.
-- **Posterior mean (`m`)** -- `(sequences, time, latent_dim)`.
-- **Posterior covariance (`V`)** -- `(sequences, time, latent_dim, latent_dim)`.
-
-Sequences have independent latent trajectories but share the kernels, time step,
-and readout. Feature indices must identify the same variables across sequences.
-JAX requires rectangular arrays for batched operations -- use `pad_sequences` /
-`unpad_sequences` for variable-length sequences. See `docs/data-model.md` for details.
 
 ## Citation
 
