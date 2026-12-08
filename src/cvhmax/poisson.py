@@ -325,14 +325,24 @@ class Poisson(CVI):
         -------
         Params
             Initial Poisson readout parameters.
+
+        Raises
+        ------
+        ValueError
+            If any feature has zero total observed counts when ``params`` is ``None``.
         """
         if params is not None:
             return params
 
         y, valid_y, filled = initialization_data(y, valid_y)
-        m, C, _ = fa_init(filled, n_factors, random_state)
         counts = jnp.sum(valid_y, axis=0)
-        mean_rate = (jnp.sum(y, axis=0) + 0.5) / counts
+        totals = jnp.sum(y, axis=0)
+        if not bool(jnp.all(totals > 0)):
+            raise ValueError(
+                "Poisson initialization requires positive total counts for every feature"
+            )
+        m, C, _ = fa_init(filled, n_factors, random_state)
+        mean_rate = totals / counts
         # FA operates on counts; the Poisson readout operates on log rates.
         C = C / mean_rate[:, None]
         d = jnp.log(mean_rate)

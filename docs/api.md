@@ -54,8 +54,9 @@ left to the caller.
 for one sequence), or a boolean mask broadcastable to `y`, including
 `(sequences, time, 1)` and `(sequences, 1, features)`. Fitting requires each
 feature to be observed in at least one time step. Gaussian ARD requires more
-than `n_components + 1` observed steps per feature. Poisson ARD requires each
-feature's observed total count to be positive and its mean count below
+than `n_components + 1` observed steps per feature. Poisson initialization
+requires each feature's observed total count to be positive, and Poisson ARD
+additionally requires its mean count to stay below
 `exp(MAX_LOGRATE)`. ARD's initial precisions must be positive and its Gamma
 prior requires `alpha_shape > 1` and `alpha_rate > 0`. Sequences have independent
 latent trajectories but share kernels, `dt`, and the readout; feature indices

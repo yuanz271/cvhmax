@@ -4,6 +4,9 @@
 
 ### Removed
 
+- Removed the `+ 0.5` pseudo-count in `Poisson.initialize_params`; Poisson
+  initialization now computes `mean_rate = sum(y) / counts` directly and raises
+  `ValueError` if any feature has zero observed total counts.
 - Removed the `[cuda12]` optional dependency extra from `pyproject.toml`;
   `cvhmax` depends only on `jax>=0.4.38`, leaving backend selection (e.g.
   `jax[cuda13]`, `jax[cuda12]`, `jax[tpu]`) to the user's environment.

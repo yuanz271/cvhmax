@@ -552,6 +552,15 @@ def test_poisson_ard_rejects_unbounded_bias_evidence(count):
         model.fit(jnp.full((10, 1), count), random_state=0)
 
 
+def test_poisson_rejects_zero_count_feature_on_init():
+    """Poisson initialization rejects dead features instead of smoothing counts."""
+    kernel = HidaMatern(1.0, 1.0, 0.0, 0)
+    y = jnp.array([[1.0, 0.0], [2.0, 0.0], [1.0, 0.0], [3.0, 0.0]])
+    model = CVHM(1, 1.0, [kernel], observation="Poisson", loading="ridge")
+    with pytest.raises(ValueError, match="positive total counts"):
+        model.fit(y, random_state=0)
+
+
 def test_loading_kind_is_rejected_when_the_readout_lacks_it():
     """A readout declares the loading kinds it implements."""
 
