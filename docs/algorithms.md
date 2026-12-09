@@ -133,7 +133,11 @@ each loading and **zero on the bias**: the prior is
 baseline rate. Poisson CVI and the Poisson readout objective likewise sum only
 observed feature contributions.
 Initialization fills missing entries with per-feature observed means for Factor
-Analysis only; subsequent updates use the actual observation mask. For Poisson,
+Analysis only; subsequent updates use the actual observation mask. When
+`kernels` are not all identical and `params` is not supplied, `CVHM.fit`
+applies a Haar-distributed orthogonal rotation to the initialized loadings `C`
+(preserving `C C^T`) so Factor Analysis's static variance ordering does not
+bias earlier kernel slots. For Poisson,
 FA count-space loadings are scaled to log-rate space using each feature's
 observed mean count (requiring positive total counts per feature). The Poisson
 readout objective matches the negative expected log-likelihood,

@@ -70,10 +70,9 @@ so `order=1` keeps the $O(S \cdot T \cdot L^2)$ E-step memory 2.25× smaller
 than `order=2` at the same bank size $K$.
 
 ```python
-import jax.numpy as jnp
 import numpy as np
 
-from cvhmax import CVHM, HidaMatern, Params
+from cvhmax import CVHM, HidaMatern
 
 dt = 0.05
 bank_rhos = [0.05, 0.25, 1.25]  # 5x spacing, bounded above dt
@@ -85,64 +84,25 @@ n_components = len(kernels)
 If you also want to screen for a narrowband oscillation at a known frequency
 range, add one or two oscillatory kernels (`omega > 0`) to the same bank.
 
-### 2. Initialize Loadings Symmetrically Across All Slots
+### 2. Fit with Gentle Inner ARD Updates
 
-**Do not use the default Factor Analysis initialization for a multi-scale bank.**
-Factor Analysis ignores time order and packs almost all variance into the first
-few columns, leaving the remaining columns near zero. On the first EM
-iteration, ARD's default `iterations=50` drives those weak columns to numerical
-zero—an absorbing corner where the E-step returns zero latents and EM can never
-recover them. Whichever kernels happen to occupy the leading slots then win
-regardless of timescale.
-
-Instead, supply an explicit `Params` with comparable random loadings across
-every column so every band starts on equal footing:
-
-```python
-rng = np.random.default_rng(0)
-n_features = y.shape[-1]
-
-# Gaussian observations
-obs_mean = np.sum(np.where(valid_y, y, 0.0), axis=(0, 1)) / np.sum(valid_y, axis=(0, 1))
-obs_var = np.sum(
-    np.where(valid_y, (y - obs_mean) ** 2, 0.0), axis=(0, 1)
-) / np.sum(valid_y, axis=(0, 1))
-init_params = Params(
-    C=jnp.asarray(0.5 * rng.standard_normal((n_features, n_components))),
-    d=jnp.asarray(obs_mean),
-    R=jnp.diag(jnp.asarray(np.maximum(obs_var, 1e-3))),
-)
-```
-
-For **Poisson** observations (every feature must have positive total observed
-counts), initialize `d` to the log observed mean rate and use moderate random
-loadings so initial log-rates stay well below `MAX_LOGRATE`:
-
-```python
-mean_rate = np.sum(np.where(valid_y, y, 0.0), axis=(0, 1)) / np.sum(valid_y, axis=(0, 1))
-init_params = Params(
-    C=jnp.asarray(0.2 * rng.standard_normal((n_features, n_components))),
-    d=jnp.asarray(np.log(mean_rate)),
-    R=jnp.asarray(0.0),
-)
-```
-
-### 3. Screen with Gentle Inner ARD Updates
+Factor Analysis orders columns by static variance without considering time;
+when `kernels` are heterogeneous and `params` is not supplied, `CVHM.fit`
+automatically applies a Haar orthogonal rotation to the initialized loadings
+`C` (preserving $C C^\top$ while distributing the initial signal subspace
+across all kernel bands, seeded by `random_state`).
 
 Lower ARD's inner fixed-point count from the default `50` to `5`–`10`
-(`loading_config={"iterations": 5}`). This prevents ARD from pruning slots
-before the E-step has had several EM iterations to route signal into the
-matching timescale bands.
-
-For very large datasets, run this screening stage on a random subset of
-sequences (keeping all features observed) to keep runtime and memory small.
+(`loading_config={"iterations": 5}`) so ARD prunes gradually as the E-step
+routes signal into the matching timescale bands. For very large datasets, run
+this screening stage on a random subset of sequences (keeping all features
+observed) to keep runtime and memory small.
 
 ```python
 screen = CVHM(
     n_components=n_components,
     dt=dt,
     kernels=kernels,
-    params=init_params,
     observation="Gaussian",  # or "Poisson"
     loading="ard",
     loading_config={"iterations": 5},
@@ -154,7 +114,11 @@ screen = CVHM(
 screen.fit(y, valid_y=valid_y, random_state=0)
 ```
 
-### 4. Inspect Surviving Bands
+Because the orthogonal rotation is random, run 2–3 `random_state` seeds on
+tighter problems (or pass an explicit symmetric `Params` with equal-scale
+random `C`) to confirm the surviving bands are consistent.
+
+### 3. Inspect Surviving Bands
 
 Rank slots by `screen.params.alpha` (lower precision = more active) alongside
 loading column norms `||C[:, k]||`:
@@ -170,7 +134,7 @@ Look for a clear gap in `alpha` (typically one or more orders of magnitude) and
 near-zero `||C[:, k]||` on pruned slots rather than applying a fixed universal
 threshold, since absolute precision scales with the data and readout gain.
 
-### 5. Refit a Lean Production Model
+### 4. Refit a Lean Production Model
 
 Once screening identifies the active timescale bands (and how many components
 each band needs), discard the pruned slots and refit a compact `loading="ridge"`

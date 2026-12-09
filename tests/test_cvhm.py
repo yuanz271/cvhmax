@@ -885,3 +885,61 @@ def test_nan_component_in_readout_change_prevents_convergence():
     assert not model.converged_
     assert model.n_iter_ == 3
     assert np.all(np.isnan(model.history_["change"]))
+
+
+def test_heterogeneous_kernels_rotate_initialized_loadings():
+    """Heterogeneous kernels rotate FA-initialized C orthogonally; identical kernels do not."""
+    rng = np.random.default_rng(19)
+    T, N = 40, 8
+    f = rng.standard_normal((1, T, 1))
+    C_true = rng.standard_normal((N, 1))
+    y = jnp.asarray(f @ C_true.T + 0.1 * rng.standard_normal((1, T, N)))
+    valid = jnp.ones_like(y, dtype=bool)
+    raw = Gaussian.initialize_params(y, valid, 3, random_state=4)
+
+    same = CVHM(
+        3, 0.1, [HidaMatern(order=1, rho=0.5)] * 3,
+        observation="Gaussian", loading="fixed", max_iter=1, min_iter=1, cvi_iter=0,
+    ).fit(y, valid, random_state=4)
+    np.testing.assert_allclose(np.asarray(same.params.C), np.asarray(raw.C), atol=ATOL_TIGHT)
+
+    mixed = CVHM(
+        3, 0.1, [HidaMatern(order=1, rho=r) for r in (0.05, 0.25, 1.25)],
+        observation="Gaussian", loading="fixed", max_iter=1, min_iter=1, cvi_iter=0,
+    ).fit(y, valid, random_state=4)
+    # Orthogonal rotation preserves the Gram C C^T while changing the column basis.
+    np.testing.assert_allclose(
+        np.asarray(mixed.params.C @ mixed.params.C.T),
+        np.asarray(raw.C @ raw.C.T),
+        rtol=ATOL_MED,
+        atol=ATOL_MED,
+    )
+    assert not np.allclose(np.asarray(mixed.params.C), np.asarray(raw.C))
+
+
+@pytest.mark.parametrize("bank", [(0.06, 1.2), (1.2, 0.06)])
+def test_multiscale_ard_selects_true_timescale_regardless_of_kernel_order(bank):
+    """Multi-scale ARD keeps the matching slow kernel in either slot ordering."""
+    rng = np.random.default_rng(42)
+    S, T, N, dt = 6, 100, 16, 0.1
+    slow = HidaMatern(sigma=1.0, rho=1.2, omega=0.0, order=1, s=1e-5)
+    f_true = sample_gp_latents(slow, T, dt, 1, rng, n_sequences=S)
+    C_true = rng.standard_normal((N, 1)) * 0.8
+    y = jnp.asarray(f_true @ C_true.T + rng.standard_normal((S, T, N)) * 0.4)
+
+    kernels = [HidaMatern(order=1, rho=r, s=1e-5) for r in bank]
+    model = CVHM(
+        2, dt, kernels,
+        observation="Gaussian",
+        loading="ard",
+        loading_config={"iterations": 5},
+        max_iter=35,
+        min_iter=10,
+        tol=0.005,
+        cvi_iter=0,
+    ).fit(y, random_state=0)
+
+    alphas = np.asarray(model.params.alpha)
+    slow_idx = bank.index(1.2)
+    fast_idx = bank.index(0.06)
+    assert alphas[fast_idx] > 10.0 * alphas[slow_idx], (bank, alphas)

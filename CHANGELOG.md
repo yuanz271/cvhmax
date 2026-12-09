@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Improved
+
+- When fitting with heterogeneous `kernels` and no caller-supplied `params`,
+  `CVHM.fit` now applies a Haar orthogonal rotation to the FA-initialized
+  loadings `C` (seeded by `random_state`), preserving `C C^T` while removing
+  Factor Analysis's slot-order bias in multi-scale kernel banks.
+
 ### Removed
 
 - Removed `cvhmax.hp` (experimental Whittle hyperparameter estimator).

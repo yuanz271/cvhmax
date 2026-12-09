@@ -73,6 +73,15 @@ def _validated_float(value: Any, name: str, *, strict: bool) -> float:
     return parsed
 
 
+def _orthogonal_rotation(n_components: int, random_state: int, dtype) -> Array:
+    """Draw a Haar-distributed orthogonal matrix in ``O(n_components)``."""
+    rng = np.random.default_rng(random_state)
+    q, r = np.linalg.qr(rng.standard_normal((n_components, n_components)))
+    signs = np.sign(np.diag(r))
+    signs[signs == 0] = 1.0
+    return jnp.asarray(q * signs[None, :], dtype=dtype)
+
+
 @dataclass
 class CVHM:
     """Variational CVHM model wrapper for latent state inference and smoothing.
@@ -200,6 +209,10 @@ class CVHM:
                 f"model {self.observation!r}"
             )
         return loading_settings(self.loading, self.loading_config, self.n_components)
+
+    def _has_heterogeneous_kernels(self) -> bool:
+        """Return whether the model assigns distinct kernels across components."""
+        return any(kernel != self.kernels[0] for kernel in self.kernels[1:])
 
     def _scaled_kernel_dynamics(self, tau):
         """Return correlation-scaled, Cholesky-stabilized dynamics."""
@@ -405,7 +418,14 @@ class CVHM:
                 params=self.params,
             )
             alpha = resolve_alpha(self.loading, settings, params.alpha, self.n_components)
-            params = Params(C=params.C, d=params.d, R=params.R, alpha=alpha)
+            C = params.C
+            if self.params is None and self._has_heterogeneous_kernels():
+                # Factor Analysis orders columns by static variance, starving
+                # later slots when kernels differ across components. Rotating C
+                # preserves C C^T while spreading the initial subspace across
+                # all kernels.
+                C = C @ _orthogonal_rotation(self.n_components, random_state, C.dtype)
+            params = Params(C=C, d=params.d, R=params.R, alpha=alpha)
             context = self._inference_context(y.shape[0])
 
             float_dtype = jnp.result_type(1.0)
