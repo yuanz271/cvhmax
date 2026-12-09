@@ -29,6 +29,11 @@ See `data-model.md` for the full workflow and API details.
 - Use `observation="Gaussian"` for real-valued observations.
 - Use `observation="Poisson"` for count data.
 
+## Selecting Kernel Timescales
+
+For choosing `rho` (shared cross-validation grid vs. a fixed multi-scale kernel
+bank with ARD), see `kernel-selection.md`.
+
 ## Debugging Convergence
 
 - Reduce `max_iter` and `cvi_iter` to test workflows quickly.
