@@ -120,7 +120,7 @@ lifting the latent information increments into the SDE state space. The fixed
 GP kernel amplitudes set the prior scale of the latent processes; `C` retains
 observation-specific gains. The convergence metric compares the same loading
 matrix. After the last readout update, `fit()` performs a final inference pass:
-`latent` and `posterior` describe the posterior under the final parameters.
+`posterior` describes the posterior under the final parameters.
 
 Gaussian observation noise is diagonal. For observed feature mask `w` and
 variance vector `r = diag(R)`, Gaussian information increments are
@@ -134,8 +134,8 @@ baseline rate. Poisson CVI and the Poisson readout objective likewise sum only
 observed feature contributions.
 Initialization fills missing entries with per-feature observed means for Factor
 Analysis only; subsequent updates use the actual observation mask. For Poisson,
-FA count-space loadings are scaled to log-rate space, with a half-count per
-feature used only to initialize a finite baseline rate. The Poisson
+FA count-space loadings are scaled to log-rate space using each feature's
+observed mean count (requiring positive total counts per feature). The Poisson
 readout objective matches the negative expected log-likelihood,
 `exp(eta + q/2) - y * eta` with `eta = C m + d` and `q = diag(C V C^T)`,
 while the rate cap is inactive. Only the rate carries the variance correction.
@@ -169,7 +169,7 @@ bias is flat. The evidence is therefore
 ```
 log p(y | alpha) = sum_n [ -0.5 N_n log(2 pi R_n) - 0.5 sum_t y^2 / R_n
                            - 0.5 log|Prec_n / R_n + diag(0, alpha)|
-                           + 0.5 c_n' (Prec_n / R_n + diag(0, alpha))^-1 c_n ]
+                           + 0.5 (c_n / R_n)' (Prec_n / R_n + diag(0, alpha))^-1 (c_n / R_n) ]
                    + 0.5 N (sum_k log(alpha_k / 2 pi) + (K + 1) log 2 pi)
 ```
 
@@ -334,11 +334,12 @@ form** for observation model updates and loss computation.
 | `Z = Σ⁻¹` | Precision matrix | Positive definite |
 | `z = Σ⁻¹ μ` | Precision-weighted mean | — |
 
-Convert to moments:
+Convert to latent moments via the selection mask `M` and Cholesky factor `L` of `Z`:
 
 ```
-μ = Z⁻¹ z       (code: solve(Z, z))
-Σ = Z⁻¹          (code: inv(Z))
+X = L⁻¹ Mᵀ,  u = L⁻¹ z
+m = M Z⁻¹ z = Xᵀ u
+V = M Z⁻¹ Mᵀ = Xᵀ X
 ```
 
 Where it appears:

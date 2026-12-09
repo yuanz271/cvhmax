@@ -374,9 +374,10 @@ class HidaMatern:
 
         Notes
         -----
-        ``s`` is an instantaneous state-space component: it is added to the
-        stationary block at zero lag and is absent from positive-lag
-        cross-covariances.
+        Positive-lag oriented: ``tau`` is evaluated via ``abs(tau)``, so
+        negative lags return ``K(|tau|)`` rather than ``K(|tau|)ᴴ``. ``s`` is
+        an instantaneous state-space component added only at zero lag and
+        absent from positive-lag cross-covariances.
         """
         compute_dtype = compute_dtype or _kernel_compute_dtype()
         output_dtype = output_dtype or _kernel_output_dtype(
@@ -432,7 +433,7 @@ class HidaMatern:
         Returns
         -------
         Array
-            Real-valued transition matrix.
+            Complex-valued transition matrix.
         """
         params = self._parameters()
         return Af(params, tau, jitter=self.s)
@@ -448,7 +449,7 @@ class HidaMatern:
         Returns
         -------
         Array
-            Real-valued process noise covariance.
+            Complex-valued process noise covariance.
         """
         params = self._parameters()
         return Qf(params, tau, jitter=self.s)
@@ -464,7 +465,7 @@ class HidaMatern:
         Returns
         -------
         Array
-            Real-valued transition matrix for the reverse-time model.
+            Complex-valued transition matrix for the reverse-time model.
         """
         params = self._parameters()
         return Ab(params, tau, jitter=self.s)
@@ -480,7 +481,7 @@ class HidaMatern:
         Returns
         -------
         Array
-            Real-valued process noise covariance for the reverse-time model.
+            Complex-valued process noise covariance for the reverse-time model.
         """
         params = self._parameters()
         return Qb(params, tau, jitter=self.s)
@@ -582,7 +583,9 @@ def Ks(kernelparam, tau, *, compute_dtype: jnp.dtype | None = None, output_dtype
     Returns
     -------
     Array
-        Complex state covariance block.
+        Complex state covariance block. Positive-lag oriented: ``tau`` is
+        evaluated via ``abs(tau)``, so negative lags return ``K(|tau|)``
+        rather than ``K(|tau|)ᴴ``.
     """
     sigma, rho, omega, order = itemgetter("sigma", "rho", "omega", "order")(kernelparam)
     order = _validate_order(order)
@@ -675,7 +678,7 @@ def Af(kernelparam, tau, *, jitter=0.0):
     Returns
     -------
     Array
-        Real-valued transition matrix.
+        Complex-valued transition matrix.
     """
     sigma, rho, omega, _ = itemgetter("sigma", "rho", "omega", "order")(kernelparam)
     output_dtype = _kernel_output_dtype(tau, sigma, rho, omega)
@@ -697,7 +700,7 @@ def Qf(kernelparam, tau, *, jitter=0.0):
     Returns
     -------
     Array
-        Real-valued process noise covariance.
+        Complex-valued process noise covariance.
     """
     sigma, rho, omega, _ = itemgetter("sigma", "rho", "omega", "order")(kernelparam)
     output_dtype = _kernel_output_dtype(tau, sigma, rho, omega)
@@ -719,7 +722,7 @@ def Ab(kernelparam, tau, *, jitter=0.0):
     Returns
     -------
     Array
-        Real-valued transition matrix for the reverse-time model.
+        Complex-valued transition matrix for the reverse-time model.
     """
     sigma, rho, omega, _ = itemgetter("sigma", "rho", "omega", "order")(kernelparam)
     output_dtype = _kernel_output_dtype(tau, sigma, rho, omega)
@@ -729,8 +732,19 @@ def Ab(kernelparam, tau, *, jitter=0.0):
 
 
 def Qb(kernelparam, tau, *, jitter=0.0):
-    """
-    Backward dynamics state noise covariance
+    """Backward dynamics state noise covariance.
+
+    Parameters
+    ----------
+    kernelparam : dict
+        Kernel hyperparameters containing `sigma`, `rho`, `omega`, and `order`.
+    tau : float
+        Time step for the state transition.
+
+    Returns
+    -------
+    Array
+        Complex-valued process noise covariance for the reverse-time model.
     """
     sigma, rho, omega, _ = itemgetter("sigma", "rho", "omega", "order")(kernelparam)
     output_dtype = _kernel_output_dtype(tau, sigma, rho, omega)
@@ -762,10 +776,17 @@ def ssm_repr(kernelparams, tau):
 
 
 def spectral_density(kernel_spec: dict, freq):
-    """
-    HM power spectral density
-    param kernel_spec: kernel specification
-    param freq: frequencies that are calculated at
+    """One-sided Hida–Matérn power spectral density on ``freq >= 0``.
+
+    Returns twice the two-sided spectral density (so integrating over
+    ``[0, inf)`` equals ``sigma**2``).
+
+    Parameters
+    ----------
+    kernel_spec : dict
+        Kernel specification containing ``sigma``, ``rho``, ``omega``, and ``order``.
+    freq : float or Array
+        Frequencies in cycles per unit time (Hz when ``dt`` is in seconds).
     """
     sigma, rho, omega, p = itemgetter("sigma", "rho", "omega", "order")(kernel_spec)
 

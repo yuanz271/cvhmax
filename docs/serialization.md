@@ -12,8 +12,8 @@ inference cache. A model consists of:
 - the stateless readout algorithm name; and
 - fitted readout parameters owned by `CVHM`, when present.
 
-The posterior and latent inference caches are transient outputs. They are not
-saved because they can be reconstructed relatively quickly from a restored
+The posterior inference cache is a transient output. It is not
+saved because it can be reconstructed relatively quickly from a restored
 model and may be substantially larger than the model itself.
 
 The public API is:
@@ -189,7 +189,7 @@ kernel families.
 3. Serialize fitted `CVHM.params` with Equinox when present.
 4. Write one ZIP archive containing `manifest.json` and, when applicable,
    `params.eqx`.
-5. Exclude `posterior`, `latent`, device buffers, compilation caches, and
+5. Exclude `posterior`, device buffers, compilation caches, and
    other transient runtime state.
 6. Write atomically through a temporary file followed by `os.replace`.
 7. Avoid leaving a partial archive at the destination after failure.
@@ -220,13 +220,13 @@ explicitly covered by the working implementation.
    same structure and leaf types as the saved fitted state. The `like` tree is
    not saved as a separate artifact.
 9. Restore parameter leaves from `params.eqx` with Equinox.
-10. Return the reconstructed model without `posterior` or `latent` attributes.
+10. Return the reconstructed model without a `posterior` attribute.
 
 Restoration must not depend on the save-time device. Arrays may be restored to
 the current default JAX device and copied to another device by normal JAX
 operations afterward.
 
-A loaded model must not have a posterior or latent cache merely because the
+A loaded model must not have a posterior cache merely because the
 saved model was previously fitted. `model.infer(y, valid_y=None)` recomputes a
 posterior without updating fitted readout parameters.
 

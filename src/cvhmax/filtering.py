@@ -146,6 +146,12 @@ def information_filter(
 def bifilter(j, J, z0, Z0, Af, Pf, Ab, Pb) -> tuple[Array, Array]:
     """Run forward and backward information filters and merge the results.
 
+    Assumes a stationary zero-mean Gaussian Markov prior: ``z0 == 0`` and
+    ``Z0 == Q0⁻¹`` where ``Af Q0 Afᵀ + Pf⁻¹ == Q0`` (and symmetrically for
+    ``Ab, Pb``). Under that precondition, the initial prediction step leaves
+    ``(z0, Z0)`` unchanged and ``Z = Zf + Zpb - Z0`` yields the exact smoothed
+    information matrix.
+
     Parameters
     ----------
     j : Array
@@ -153,9 +159,9 @@ def bifilter(j, J, z0, Z0, Af, Pf, Ab, Pb) -> tuple[Array, Array]:
     J : Array
         Observation information matrices.
     z0 : Array
-        Initial information vector.
+        Stationary zero-mean prior information vector (zero vector).
     Z0 : Array
-        Initial information matrix.
+        Stationary prior information matrix ``Q0⁻¹``.
     Af : Array
         Forward transition matrix.
     Pf : Array
