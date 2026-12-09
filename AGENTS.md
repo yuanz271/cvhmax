@@ -67,13 +67,13 @@ uv run ruff format src tests examples
 JAX_ENABLE_X64=1 uv run pytest
 
 # Test (single file)
-JAX_ENABLE_X64=1 uv run pytest tests/test_hp.py
+JAX_ENABLE_X64=1 uv run pytest tests/test_hm.py
 
 # Test (single test function)
-JAX_ENABLE_X64=1 uv run pytest tests/test_hp.py::test_whittle
+JAX_ENABLE_X64=1 uv run pytest tests/test_hm.py::test_ssm_repr
 
 # Test (by substring match)
-JAX_ENABLE_X64=1 uv run pytest -k whittle
+JAX_ENABLE_X64=1 uv run pytest -k matern
 
 # Fast iteration options
 JAX_ENABLE_X64=1 uv run pytest -q
@@ -105,7 +105,6 @@ export XLA_FLAGS=--xla_force_host_platform_device_count=1  # CPU-only / debuggin
 | Adjust EM orchestration / model API | `src/cvhmax/cvhm.py` | `CVHM.fit()`, `CVHM.infer()`, config |
 | Filtering logic | `src/cvhmax/filtering.py` | `information_filter_step`, `bifilter` |
 | Kernel / dynamics blocks | `src/cvhmax/hm.py` | `Af/Qf/Ab/Qb`, `K(tau)` |
-| Hyperparameter fitting | `src/cvhmax/hp.py` | `whittle()` |
 | Utilities | `src/cvhmax/utils.py` | Keep jittable + side-effect free |
 
 ## Common Workflows

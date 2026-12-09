@@ -4,6 +4,7 @@
 
 ### Removed
 
+- Removed `cvhmax.hp` (experimental Whittle hyperparameter estimator).
 - Removed the `+ 0.5` pseudo-count in `Poisson.initialize_params`; Poisson
   initialization now computes `mean_rate = sum(y) / counts` directly and raises
   `ValueError` if any feature has zero observed total counts.
