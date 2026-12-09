@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0
+
 ### Improved
 
 - When fitting with heterogeneous `kernels` and no caller-supplied `params`,
