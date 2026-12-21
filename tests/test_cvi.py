@@ -23,6 +23,9 @@ from cvhmax.readout import (
     Loading,
     Params,
     ard_evidence,
+    ard_fit_conjugate,
+    ard_fit_laplace,
+    conjugate_solve,
     loading_settings,
     resolve_alpha,
 )
@@ -689,8 +692,6 @@ def test_poisson_objective_matches_per_step_reference(rng):
 
 def test_gaussian_ard_evidence_and_solves_are_shift_invariant():
     """Adding a large baseline offset to y leaves Gaussian ARD evidence and C invariant."""
-    from cvhmax.readout import ard_fit_conjugate, conjugate_solve
-
     rng = np.random.default_rng(101)
     T, N, K = 200, 4, 2
     m = jnp.asarray(rng.standard_normal((T, K)))
@@ -707,7 +708,7 @@ def test_gaussian_ard_evidence_and_solves_are_shift_invariant():
     log_var = jnp.full(N, jnp.log(0.09))
     ev0 = float(ard_evidence(terms0, log_alpha, log_var))
     ev_s = float(ard_evidence(terms_s, log_alpha, log_var))
-    rtol = 1e-10 if jax.config.read("jax_enable_x64") else 1e-4
+    rtol = 1e-10 if X64_ENABLED else 1e-4
     npt.assert_allclose(ev_s, ev0, rtol=rtol)
 
     init = Params(C=jnp.ones((N, K)), d=jnp.zeros(N), R=jnp.eye(N), alpha=jnp.ones(K))
@@ -732,8 +733,6 @@ def test_gaussian_ard_evidence_and_solves_are_shift_invariant():
 
 def test_poisson_ard_recovers_from_start_above_max_lograte():
     """Bounded damped Newton escapes flat curvature above MAX_LOGRATE."""
-    from cvhmax.readout import ard_fit_laplace
-
     rng = np.random.default_rng(202)
     T, N, K = 150, 3, 2
     m = jnp.asarray(rng.standard_normal((T, K)))

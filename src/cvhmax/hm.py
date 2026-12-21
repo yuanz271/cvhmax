@@ -57,18 +57,6 @@ def _hermitian(x: jnp.ndarray) -> jnp.ndarray:
     return 0.5 * (x + conjtrans(x))
 
 
-def _add_relative_jitter(K: jnp.ndarray, jitter) -> jnp.ndarray:
-    """Add dimensionless relative diagonal jitter ``jitter * diag(Re(diag(K)))``.
-
-    Scaling by the stationary diagonal preserves physical time-unit and
-    amplitude invariance across state derivatives, whose variances have
-    different units (``[f]^2 / [time]^{2r}``).
-    """
-    diag_scale = jnp.real(jnp.diag(K))
-    delta = (jnp.asarray(jitter, dtype=K.real.dtype) * diag_scale).astype(K.dtype)
-    return K + jnp.diag(delta)
-
-
 def _stabilize_covariance(Q: jnp.ndarray) -> jnp.ndarray:
     """Return the Hermitian part of a derived covariance block.
 
@@ -410,14 +398,12 @@ class HidaMatern:
             "omega": omega_c,
             "order": self.order,
         }
-        K = Ks(
+        K = _stabilized_state_covariance(
             params,
             tau_c,
+            jitter=s_c,
             compute_dtype=compute_dtype,
-            output_dtype=compute_dtype,
         )
-        zero_lag = jnp.equal(tau_c, 0.0)
-        K = _add_relative_jitter(K, jnp.where(zero_lag, s_c, 0.0))
         return K.astype(_kernel_complex_dtype(output_dtype))
 
     @property
@@ -647,12 +633,17 @@ def make_Ks(order: int):
 
 
 def _stabilized_state_covariance(kernelparam, tau, *, jitter, compute_dtype):
-    """Return raw covariance plus relative instantaneous jitter at zero lag."""
+    """Return raw covariance plus relative diagonal jitter at zero lag.
+
+    Scaling by ``Re(diag(K(0)))`` preserves physical time-unit and amplitude
+    invariance across derivative states whose variances carry units
+    ``[f]^2 / [time]^{2r}``.
+    """
     K = Ks(kernelparam, tau, compute_dtype=compute_dtype, output_dtype=compute_dtype)
     zero_lag = jnp.equal(jnp.asarray(tau), 0.0)
-    return _add_relative_jitter(
-        K, jnp.where(zero_lag, jnp.asarray(jitter, dtype=K.real.dtype), 0.0)
-    )
+    scale = jnp.where(zero_lag, jnp.asarray(jitter, dtype=K.real.dtype), 0.0)
+    delta = (scale * jnp.real(jnp.diag(K))).astype(K.dtype)
+    return K + jnp.diag(delta)
 
 
 def _raw_dynamics_covariances(kernelparam, tau, *, jitter, compute_dtype):
@@ -839,8 +830,7 @@ def sample_matern(n, dt, sigma, rho, jitter=TAU, *, rng=None):
         against ``rho`` neighbouring samples are nearly collinear, so the
         covariance is numerically semi-definite without it.
     rng : int, numpy.random.Generator, or None, default=None
-        Seed or NumPy generator for reproducible sampling. When ``None``,
-        falls back to NumPy's legacy global RNG.
+        Seed or NumPy generator passed to :func:`numpy.random.default_rng`.
 
     Returns
     -------
@@ -851,10 +841,6 @@ def sample_matern(n, dt, sigma, rho, jitter=TAU, *, rng=None):
     D = np.abs(t[None, :] - t[:, None])
     K = sigma**2 * np.exp(-D / rho) + jitter * np.eye(n)
     L = np.linalg.cholesky(K)
-    if rng is None:
-        z = np.random.randn(n)
-    else:
-        generator = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(rng)
-        z = generator.standard_normal(n)
+    z = np.random.default_rng(rng).standard_normal(n)
     x = L @ z
     return x

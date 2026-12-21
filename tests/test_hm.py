@@ -11,10 +11,11 @@ import pytest
 from jax import tree_util
 
 from cvhmax import hm
+from cvhmax.cvhm import CVHM
 from cvhmax.hm import HidaMatern, Ks, make_Ks, matern, spectral_density
 from cvhmax.utils import conjtrans, real_repr
 
-from .helpers import ATOL_TIGHT
+from .helpers import ATOL_TIGHT, X64_ENABLED
 
 
 
@@ -78,8 +79,6 @@ def test_Ks_is_raw_and_HidaMatern_K_has_instantaneous_jitter():
 @pytest.mark.parametrize("order", [0, 1, 2])
 def test_relative_jitter_preserves_time_unit_and_amplitude_invariance(order):
     """Rescaling time units or sigma leaves correlation-scaled dynamics invariant."""
-    from cvhmax.cvhm import CVHM
-
     # Seconds (dt=0.01s, rho=0.1s, omega=2 rad/s) vs milliseconds (x1000).
     m_sec = CVHM(
         1, 0.01, [HidaMatern(sigma=1.0, rho=0.1, omega=2.0, order=order, s=1e-5)]
@@ -91,7 +90,7 @@ def test_relative_jitter_preserves_time_unit_and_amplitude_invariance(order):
     m_small = CVHM(
         1, 0.01, [HidaMatern(sigma=0.01, rho=0.1, omega=2.0, order=order, s=1e-5)]
     )
-    tol = 1e-11 if jax.config.read("jax_enable_x64") else 1e-5
+    tol = 1e-11 if X64_ENABLED else 1e-5
     for other in (m_ms, m_small):
         npt.assert_allclose(np.asarray(m_sec.Af()), np.asarray(other.Af()), rtol=tol, atol=tol)
         npt.assert_allclose(np.asarray(m_sec.Qf()), np.asarray(other.Qf()), rtol=tol, atol=tol)

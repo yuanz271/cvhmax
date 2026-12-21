@@ -91,12 +91,6 @@ def information_filter_step(
 
     # predict
     zp, Zp = predict(z, Z, F, P)
-    # M = solve(F.T, solve(F.T, Z.T).T)
-    # C = solve((M + P).T, M.T).T
-    # eye = jnp.eye(C.shape[0])
-    # L = eye - C
-    # Zp = multi_dot((L, M, L.T)) + multi_dot((C, P, C.T))
-    # zp = L @ solve(F.T, z)
 
     # update
     Z = Zp + J

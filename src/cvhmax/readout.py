@@ -16,7 +16,7 @@ from typing import Any, Literal, NamedTuple
 import equinox as eqx
 import jax
 import numpy as np
-from jax import Array, numpy as jnp
+from jax import Array, numpy as jnp, scipy as jsp
 
 from .utils import TAU, lbfgs_solve
 
@@ -109,9 +109,9 @@ class LoadingTerms(NamedTuple):
     squared : Array
         Sum of squared (centered) observations per feature, shape ``(N,)``,
         needed for the data-dependent Gaussian normalisation.
-    offset : Array or None, default=None
-        Optional per-feature observation shift subtracted before forming
-        ``linear`` and ``squared``. Solvers restore it to the unpenalised bias
+    offset : Array
+        Per-feature observation shift subtracted before forming ``linear`` and
+        ``squared``, shape ``(N,)``. Solvers restore it to the unpenalised bias
         column; the flat-bias evidence is invariant to this shift.
     """
 
@@ -119,7 +119,7 @@ class LoadingTerms(NamedTuple):
     linear: Array
     counts: Array
     squared: Array
-    offset: Array | None = None
+    offset: Array
 
 
 def flattened(
@@ -215,7 +215,36 @@ def fitted_alpha(params: Params) -> Array:
 
 def penalty(alpha: Array, n_latents: int) -> Array:
     """Return the penalty diagonal, zero at the bias index."""
-    return jnp.concatenate((jnp.zeros(1), jnp.broadcast_to(alpha, (n_latents,))))
+    alpha = jnp.asarray(alpha)
+    return jnp.concatenate(
+        (jnp.zeros(1, dtype=alpha.dtype), jnp.broadcast_to(alpha, (n_latents,)))
+    )
+
+
+def _posterior_precision(
+    terms: LoadingTerms, penalty_diagonal: Array, variance: Array
+) -> Array:
+    """Per-feature posterior precision ``P_n / R_n + diag(penalty_diagonal)``."""
+    return (
+        terms.precision / variance[:, None, None]
+        + jnp.diag(penalty_diagonal)[None]
+    )
+
+
+def _cholesky_logdet(chol: Array) -> Array:
+    """Log-determinant ``2 * sum(log(diag(L)))``; returns NaN if non-PD."""
+    return 2.0 * jnp.sum(
+        jnp.log(jnp.diagonal(chol, axis1=-2, axis2=-1)), axis=-1
+    )
+
+
+def _cholesky_inv_diag(chol: Array) -> Array:
+    """Diagonal of ``(L L^T)^{-1}`` computed directly from Cholesky factor ``L``."""
+    eye = jnp.broadcast_to(
+        jnp.eye(chol.shape[-1], dtype=chol.dtype), chol.shape
+    )
+    inv_chol = jsp.linalg.solve_triangular(chol, eye, lower=True)
+    return jnp.sum(inv_chol**2, axis=-2)
 
 
 def stack_readout(params: Params) -> Array:
@@ -273,12 +302,10 @@ def conjugate_solve(
     regulariser, which is a unit conversion rather than a change in strength.
     """
     variance = jnp.diag(params.R)
-    posterior = terms.precision / variance[:, None, None] + jnp.diag(penalty_diagonal)[None]
+    posterior = _posterior_precision(terms, penalty_diagonal, variance)
     beta = jnp.linalg.solve(
         posterior, (terms.linear / variance[:, None])[..., None]
-    )[..., 0]
-    if terms.offset is not None:
-        beta = beta.at[:, 0].add(terms.offset)
+    )[..., 0].at[:, 0].add(terms.offset)
     C, d = split_readout(beta)
     variance = expected_squared_error(y, valid_y, m, V, C, d) / terms.counts
     return unstack_readout(beta, jnp.diag(variance), penalty_diagonal[1:])
@@ -330,23 +357,21 @@ def ard_fit_conjugate(
     """
     n_latents = m.shape[-1]
 
-    def solve(alpha_: Array, variance_: Array) -> tuple[Array, Array, Array]:
-        """Posterior covariance and moments at the current hyperparameters."""
-        precision = terms.precision / variance_[:, None, None] + jnp.diag(
-            jnp.concatenate((jnp.zeros(1), alpha_))
-        )[None]
-        eye = jnp.broadcast_to(jnp.eye(n_latents + 1, dtype=precision.dtype), precision.shape)
-        covariance = jnp.linalg.solve(precision, eye)
-        beta = jnp.linalg.solve(
-            precision, (terms.linear / variance_[:, None])[..., None]
-        )[..., 0]
-        if terms.offset is not None:
-            beta = beta.at[:, 0].add(terms.offset)
-        return covariance, beta, jnp.diagonal(covariance, axis1=1, axis2=2)
+    def solve(alpha_: Array, variance_: Array) -> tuple[Array, Array]:
+        """Posterior mean and covariance diagonal at the current hyperparameters."""
+        precision = _posterior_precision(
+            terms, penalty(alpha_, n_latents), variance_
+        )
+        chol = jnp.linalg.cholesky(precision)
+        rhs = (terms.linear / variance_[:, None])[..., None]
+        beta = jsp.linalg.cho_solve((chol, True), rhs)[..., 0].at[:, 0].add(
+            terms.offset
+        )
+        return beta, _cholesky_inv_diag(chol)
 
     def step(carry, _):
         alpha_, variance_ = carry
-        _, beta, diagonal = solve(alpha_, variance_)
+        beta, diagonal = solve(alpha_, variance_)
         loadings, bias = split_readout(beta)
         alpha_next = mackay_update(alpha_, diagonal, loadings, alpha_shape, alpha_rate)
         rss = expected_squared_error(y, valid_y, m, V, loadings, bias)
@@ -361,7 +386,7 @@ def ard_fit_conjugate(
     initial = (jnp.broadcast_to(alpha, (n_latents,)), jnp.diag(params.R))
     (alpha, variance), _ = jax.lax.scan(step, initial, None, length=iterations)
 
-    _, beta, _ = solve(alpha, variance)
+    beta, _ = solve(alpha, variance)
     evidence = ard_evidence(
         terms,
         jnp.log(alpha),
@@ -396,7 +421,7 @@ def ard_fit_laplace(
     alpha = fitted_alpha(params)
 
     def objective(beta_n, alpha_, y_n, mask_n):
-        penalty_diagonal = jnp.concatenate((jnp.zeros(1), alpha_))
+        penalty_diagonal = penalty(alpha_, n_latents)
         # The readout objective averages over observed steps. Undo that
         # averaging before forming the per-feature posterior curvature.
         return jnp.sum(mask_n) * readout_objective(
@@ -420,8 +445,8 @@ def ard_fit_laplace(
         grad = gradient(beta_n, alpha_, y_n, mask_n)
         direction = jnp.linalg.solve(curvature(beta_n, alpha_, y_n, mask_n), grad)
         step_norm = jnp.linalg.norm(direction)
-        direction = direction * jnp.minimum(
-            1.0, MAX_NEWTON_STEP / jnp.maximum(step_norm, 1.0)
+        direction = direction * (
+            MAX_NEWTON_STEP / jnp.maximum(step_norm, MAX_NEWTON_STEP)
         )
         scales = 0.5 ** jnp.arange(BACKTRACKING_STEPS)
         candidates = beta_n[None, :] - scales[:, None] * direction[None, :]
@@ -447,12 +472,9 @@ def ard_fit_laplace(
             beta_,
         )
         local = curvatures(beta_, alpha_, y, valid_y)
-        covariance = jnp.linalg.solve(
-            local, jnp.broadcast_to(jnp.eye(n_latents + 1), local.shape)
-        )
         loadings, _ = split_readout(beta_)
         alpha_ = mackay_update(
-            alpha_, jnp.diagonal(covariance, axis1=1, axis2=2), loadings,
+            alpha_, _cholesky_inv_diag(jnp.linalg.cholesky(local)), loadings,
             alpha_shape, alpha_rate,
         )
         return (beta_, alpha_), None
@@ -466,8 +488,7 @@ def ard_fit_laplace(
         beta,
     )
     local = curvatures(beta, alpha, y, valid_y)
-    sign, logdet = jnp.linalg.slogdet(local)
-    logdet = jnp.where(sign > 0, logdet, jnp.nan)
+    logdet = _cholesky_logdet(jnp.linalg.cholesky(local))
     objective_values = jax.vmap(objective, in_axes=(0, None, 1, 1))(
         beta, alpha, y, valid_y
     )
@@ -520,12 +541,12 @@ def ard_evidence(
     n_obs = terms.precision.shape[0]
     variance = jnp.exp(log_variance)
     scaled = terms.linear / variance[:, None]
-    posterior = terms.precision / variance[:, None, None] + jnp.diag(
-        jnp.concatenate((jnp.zeros(1), jnp.exp(log_alpha)))
-    )[None]
-    sign, logdet = jnp.linalg.slogdet(posterior)
-    logdet = jnp.where(sign > 0, logdet, jnp.nan)
-    solved = jnp.linalg.solve(posterior, scaled[..., None])[..., 0]
+    posterior = _posterior_precision(
+        terms, penalty(jnp.exp(log_alpha), log_alpha.shape[0]), variance
+    )
+    chol = jnp.linalg.cholesky(posterior)
+    logdet = _cholesky_logdet(chol)
+    whitened = jsp.linalg.solve_triangular(chol, scaled[..., None], lower=True)[..., 0]
     # Per feature: the Gaussian normalisation of the observation term, the
     # proper-Gaussian normalisation of the precision prior, and the
     # normalisation of the Gaussian integral over (d, C).
@@ -538,7 +559,7 @@ def ard_evidence(
             -0.5 * terms.counts * jnp.log(2 * jnp.pi * variance)
             - 0.5 * terms.squared / variance
             - 0.5 * logdet
-            + 0.5 * jnp.sum(scaled * solved, axis=-1)
+            + 0.5 * jnp.sum(whitened**2, axis=-1)
         )
         + normalisation
     )

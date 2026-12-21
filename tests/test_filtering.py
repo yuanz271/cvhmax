@@ -1,11 +1,13 @@
-import jax
 from jax import numpy as jnp
 import numpy as np
 import numpy.testing as npt
 
-from cvhmax.filtering import predict, bifilter, information_filter
+from cvhmax.cvhm import CVHM
+from cvhmax.filtering import bifilter, information_filter, predict
+from cvhmax.hm import HidaMatern
 
-X64_ENABLED = jax.config.read("jax_enable_x64")
+from .helpers import X64_ENABLED
+
 RTOL_TIGHT = 1e-10 if X64_ENABLED else 1e-6
 
 
@@ -170,9 +172,6 @@ def test_bifilter_matches_explicit_information_filter_merge():
 
 def test_predict_stable_for_large_dt_over_rho_and_singular_F():
     """Woodbury-Joseph predict stays accurate and SPD at large dt/rho and singular F."""
-    from cvhmax.cvhm import CVHM
-    from cvhmax.hm import HidaMatern
-
     atol = 1e-12 if X64_ENABLED else 5e-6
     for order in (1, 2):
         for dt_over_rho in (1e-3, 1.0, 5.0, 10.0, 20.0):
