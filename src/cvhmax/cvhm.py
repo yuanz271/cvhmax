@@ -418,19 +418,18 @@ class CVHM:
         # state-space filtering and readout updates do not fall back to 10-bit
         # TF32 on accelerators.
         with jax.default_matmul_precision("highest"):
-            float_dtype = jnp.result_type(1.0)
-            alpha_arg = jnp.broadcast_to(
-                jnp.asarray(settings["alpha"], dtype=float_dtype), (self.n_components,)
+            supplied_alpha = None if self.params is None else self.params.alpha
+            alpha = resolve_alpha(
+                self.loading, settings, supplied_alpha, self.n_components
             )
             params = self.cvi.initialize_params(
                 y,
                 valid_y,
                 self.n_components,
                 random_state=random_state,
-                penalty=penalty(alpha_arg, self.n_components),
+                penalty=penalty(alpha, self.n_components),
                 params=self.params,
             )
-            alpha = resolve_alpha(self.loading, settings, params.alpha, self.n_components)
             C = params.C
             if self.params is None and self._has_heterogeneous_kernels():
                 # Factor Analysis orders columns by static variance, starving
@@ -441,6 +440,7 @@ class CVHM:
             params = Params(C=C, d=params.d, R=params.R, alpha=alpha)
             context = self._inference_context(y.shape[0])
 
+            float_dtype = jnp.result_type(1.0)
             alpha_shape = (
                 jnp.asarray(settings["alpha_shape"], dtype=float_dtype)
                 if fits_ard
@@ -480,7 +480,6 @@ class CVHM:
                         valid_y,
                         state.m,
                         state.V,
-                        alpha_arg,
                         alpha_shape,
                         alpha_rate,
                         cvi=self.cvi,

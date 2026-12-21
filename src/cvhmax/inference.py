@@ -302,7 +302,6 @@ def _m_step(
     valid_y: Array,
     m: Array,
     V: Array,
-    alpha: Array,
     alpha_shape: float | Array | None,
     alpha_rate: float | Array | None,
     *,
@@ -311,7 +310,7 @@ def _m_step(
     ard_iterations: int | None,
 ) -> tuple[Params, Array, ReadoutChange, Array, Array]:
     """Fit readout parameters for one EM iteration and evaluate readout diagnostics."""
-    settings: dict[str, Any] = {"alpha": alpha}
+    settings: dict[str, Any] = {"alpha": params.alpha}
     if loading == "ard":
         settings["alpha_shape"] = alpha_shape
         settings["alpha_rate"] = alpha_rate
