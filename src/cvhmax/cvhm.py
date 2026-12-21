@@ -179,6 +179,15 @@ class CVHM:
     def __post_init__(self):
         """Resolve the selected CVI subclass and validate fit settings."""
         self.cvi = CVI.registry[self.observation]
+        self.n_components = _validated_integer(
+            self.n_components, "n_components", minimum=1
+        )
+        self.dt = _validated_float(self.dt, "dt", strict=True)
+        if len(self.kernels) != self.n_components:
+            raise ValueError(
+                f"len(kernels) ({len(self.kernels)}) must equal "
+                f"n_components ({self.n_components})"
+            )
         self._loading_settings()  # fail at construction, not at the first fit
         self.tol = _validated_float(self.tol, "tol", strict=True)
         self.cvi_tol = _validated_float(self.cvi_tol, "cvi_tol", strict=False)
@@ -409,15 +418,18 @@ class CVHM:
         # state-space filtering and readout updates do not fall back to 10-bit
         # TF32 on accelerators.
         with jax.default_matmul_precision("highest"):
+            supplied_alpha = None if self.params is None else self.params.alpha
+            alpha = resolve_alpha(
+                self.loading, settings, supplied_alpha, self.n_components
+            )
             params = self.cvi.initialize_params(
                 y,
                 valid_y,
                 self.n_components,
                 random_state=random_state,
-                penalty=penalty(jnp.asarray(settings["alpha"]), self.n_components),
+                penalty=penalty(alpha, self.n_components),
                 params=self.params,
             )
-            alpha = resolve_alpha(self.loading, settings, params.alpha, self.n_components)
             C = params.C
             if self.params is None and self._has_heterogeneous_kernels():
                 # Factor Analysis orders columns by static variance, starving
@@ -429,9 +441,6 @@ class CVHM:
             context = self._inference_context(y.shape[0])
 
             float_dtype = jnp.result_type(1.0)
-            alpha_arg = jnp.broadcast_to(
-                jnp.asarray(settings["alpha"], dtype=float_dtype), (self.n_components,)
-            )
             alpha_shape = (
                 jnp.asarray(settings["alpha_shape"], dtype=float_dtype)
                 if fits_ard
@@ -471,7 +480,6 @@ class CVHM:
                         valid_y,
                         state.m,
                         state.V,
-                        alpha_arg,
                         alpha_shape,
                         alpha_rate,
                         cvi=self.cvi,

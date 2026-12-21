@@ -1,11 +1,13 @@
-import jax
 from jax import numpy as jnp
 import numpy as np
 import numpy.testing as npt
 
-from cvhmax.filtering import predict, bifilter, information_filter
+from cvhmax.cvhm import CVHM
+from cvhmax.filtering import bifilter, information_filter, predict
+from cvhmax.hm import HidaMatern
 
-X64_ENABLED = jax.config.read("jax_enable_x64")
+from .helpers import X64_ENABLED
+
 RTOL_TIGHT = 1e-10 if X64_ENABLED else 1e-6
 
 
@@ -166,3 +168,33 @@ def test_bifilter_matches_explicit_information_filter_merge():
     npt.assert_allclose(
         np.asarray(Z_sm), np.asarray(Zf + Zpb - Z0), rtol=RTOL_TIGHT, atol=1e-6
     )
+
+
+def test_predict_stable_for_large_dt_over_rho_and_singular_F():
+    """Woodbury-Joseph predict stays accurate and SPD at large dt/rho and singular F."""
+    atol = 1e-12 if X64_ENABLED else 5e-6
+    for order in (1, 2):
+        for dt_over_rho in (1e-3, 1.0, 5.0, 10.0, 20.0):
+            model = CVHM(
+                n_components=1,
+                dt=dt_over_rho,
+                kernels=[HidaMatern(sigma=1.0, rho=1.0, omega=0.0, order=order)],
+            )
+            Af, Pf, _, _, z0_b, Z0_b, _ = model._inference_context(1)
+            z0, Z0 = z0_b[0], Z0_b[0]
+            zp, Zp = predict(z0, Z0, Af, Pf)
+            npt.assert_allclose(np.asarray(zp), 0.0, atol=atol)
+            npt.assert_allclose(np.asarray(Zp), np.asarray(Z0), rtol=RTOL_TIGHT, atol=atol)
+            assert np.linalg.eigvalsh(np.asarray(Zp)).min() > 0
+
+    # Singular and zero transition matrices are well-defined without inverting F.
+    Z = jnp.array([[3.0, 1.0], [1.0, 2.0]])
+    P = jnp.array([[5.0, -1.0], [-1.0, 4.0]])
+    z = jnp.array([2.0, -1.0])
+    for F in (jnp.zeros((2, 2)), jnp.array([[0.5, 0.5], [0.5, 0.5]])):
+        zp, Zp = predict(z, Z, F, P)
+        Z_np, P_np, F_np, z_np = map(lambda a: np.asarray(a, dtype=np.float64), (Z, P, F, z))
+        Zp_ref = np.linalg.inv(F_np @ np.linalg.inv(Z_np) @ F_np.T + np.linalg.inv(P_np))
+        zp_ref = Zp_ref @ F_np @ np.linalg.solve(Z_np, z_np)
+        npt.assert_allclose(np.asarray(Zp), Zp_ref, rtol=RTOL_TIGHT, atol=atol)
+        npt.assert_allclose(np.asarray(zp), zp_ref, rtol=RTOL_TIGHT, atol=atol)

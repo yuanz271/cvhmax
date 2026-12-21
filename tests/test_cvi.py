@@ -23,6 +23,9 @@ from cvhmax.readout import (
     Loading,
     Params,
     ard_evidence,
+    ard_fit_conjugate,
+    ard_fit_laplace,
+    conjugate_solve,
     loading_settings,
     resolve_alpha,
 )
@@ -685,3 +688,77 @@ def test_poisson_objective_matches_per_step_reference(rng):
             + 0.5 * jnp.sum(penalty[1:] * b[1:] ** 2) / jnp.sum(valid_y[:, 0])
         )(beta_0)
     npt.assert_allclose(np.asarray(H_fast), np.asarray(H_ref), rtol=ATOL_MED, atol=ATOL_MED)
+
+
+def test_gaussian_ard_evidence_and_solves_are_shift_invariant():
+    """Adding a large baseline offset to y leaves Gaussian ARD evidence and C invariant."""
+    rng = np.random.default_rng(101)
+    T, N, K = 200, 4, 2
+    m = jnp.asarray(rng.standard_normal((T, K)))
+    V = jnp.broadcast_to(0.05 * jnp.eye(K), (T, K, K))
+    C_true = jnp.asarray(rng.standard_normal((N, K)))
+    y0 = m @ C_true.T + 0.3 * jnp.asarray(rng.standard_normal((T, N)))
+    valid = jnp.ones_like(y0, dtype=bool)
+    shift = 1e4
+    y_shifted = y0 + shift
+
+    terms0 = Gaussian.loading_terms(y0, valid, m, V)
+    terms_s = Gaussian.loading_terms(y_shifted, valid, m, V)
+    log_alpha = jnp.zeros(K)
+    log_var = jnp.full(N, jnp.log(0.09))
+    ev0 = float(ard_evidence(terms0, log_alpha, log_var))
+    ev_s = float(ard_evidence(terms_s, log_alpha, log_var))
+    rtol = 1e-10 if X64_ENABLED else 1e-4
+    npt.assert_allclose(ev_s, ev0, rtol=rtol)
+
+    init = Params(C=jnp.ones((N, K)), d=jnp.zeros(N), R=jnp.eye(N), alpha=jnp.ones(K))
+    fit0, fev0 = ard_fit_conjugate(
+        terms0, init, y0, valid, m, V,
+        alpha=jnp.ones(K), alpha_shape=1.0 + 1e-6, alpha_rate=1e-6, iterations=40,
+    )
+    fits, fevs = ard_fit_conjugate(
+        terms_s, init, y_shifted, valid, m, V,
+        alpha=jnp.ones(K), alpha_shape=1.0 + 1e-6, alpha_rate=1e-6, iterations=40,
+    )
+    npt.assert_allclose(float(fevs), float(fev0), rtol=rtol)
+    npt.assert_allclose(np.asarray(fits.C), np.asarray(fit0.C), rtol=rtol, atol=1e-3)
+    npt.assert_allclose(np.asarray(fits.d), np.asarray(fit0.d) + shift, rtol=rtol, atol=1e-2)
+
+    pen = jnp.array([0.0, 0.2, 0.2])
+    r0 = conjugate_solve(terms0, pen, init, y0, valid, m, V)
+    rs = conjugate_solve(terms_s, pen, init, y_shifted, valid, m, V)
+    npt.assert_allclose(np.asarray(rs.C), np.asarray(r0.C), rtol=rtol, atol=1e-3)
+    npt.assert_allclose(np.asarray(rs.d), np.asarray(r0.d) + shift, rtol=rtol, atol=1e-2)
+
+
+def test_poisson_ard_recovers_from_start_above_max_lograte():
+    """Bounded damped Newton escapes flat curvature above MAX_LOGRATE."""
+    rng = np.random.default_rng(202)
+    T, N, K = 150, 3, 2
+    m = jnp.asarray(rng.standard_normal((T, K)))
+    V = jnp.broadcast_to(0.1 * jnp.eye(K), (T, K, K))
+    C_true = jnp.array([[0.7, -0.4], [-0.5, 0.6], [0.3, 0.8]])
+    d_true = jnp.array([0.4, -0.2, 0.9])
+    y = jnp.asarray(rng.poisson(np.exp(np.asarray(m @ C_true.T + d_true))), dtype=m.dtype)
+    valid = jnp.ones_like(y, dtype=bool)
+
+    start_above = Params(C=jnp.zeros((N, K)), d=jnp.full(N, MAX_LOGRATE + 3.0), R=jnp.asarray(0.0), alpha=jnp.ones(K))
+    start_normal = Params(C=jnp.zeros((N, K)), d=jnp.zeros(N), R=jnp.asarray(0.0), alpha=jnp.ones(K))
+    fit_above, ev_above = ard_fit_laplace(
+        Poisson.readout_objective, start_above, y, valid, m, V,
+        alpha_shape=1.0 + 1e-6, alpha_rate=1e-6, iterations=12,
+    )
+    fit_norm, ev_norm = ard_fit_laplace(
+        Poisson.readout_objective, start_normal, y, valid, m, V,
+        alpha_shape=1.0 + 1e-6, alpha_rate=1e-6, iterations=12,
+    )
+    npt.assert_allclose(np.asarray(fit_above.d), np.asarray(fit_norm.d), rtol=1e-3, atol=1e-3)
+    npt.assert_allclose(np.asarray(fit_above.C), np.asarray(fit_norm.C), rtol=1e-3, atol=1e-3)
+    npt.assert_allclose(float(ev_above), float(ev_norm), rtol=1e-4)
+
+
+def test_poisson_check_ard_fit_ignores_masked_entries():
+    """Masked entries must not affect Poisson.check_ard_fit when called directly."""
+    y = jnp.array([[[1.0, 2.0], [1e9, -5.0]]])
+    valid_y = jnp.array([[[True, True], [False, False]]])
+    Poisson.check_ard_fit(y, valid_y, n_components=1)

@@ -212,12 +212,13 @@ def _state_covariance_from_polynomial(order, tau, sigma, rho, omega):
             )
         )
 
-    return sigma**2 * jnp.array(
+    K = sigma**2 * jnp.array(
         [
             [(-1) ** column * derivatives[row + column] for column in range(order + 1)]
             for row in range(order + 1)
         ]
     )
+    return jnp.where(jnp.equal(d, 0.0), _hermitian(K), K)
 
 
 # Built-in entries share the same polynomial/derivative assembler. A future
@@ -312,7 +313,8 @@ class HidaMatern:
     order : int, default=0
         Smoothness order of the Matérn kernel.
     s : float, default=1e-5
-        Jitter added to the stationary covariance for numerical stability.
+        Relative diagonal jitter added to the stationary covariance
+        (``s * diag(Re(diag(K(0))))``) for numerical stability.
 
     Notes
     -----
@@ -376,8 +378,9 @@ class HidaMatern:
         -----
         Positive-lag oriented: ``tau`` is evaluated via ``abs(tau)``, so
         negative lags return ``K(|tau|)`` rather than ``K(|tau|)ᴴ``. ``s`` is
-        an instantaneous state-space component added only at zero lag and
-        absent from positive-lag cross-covariances.
+        a dimensionless relative instantaneous component added only at zero lag
+        as ``s * diag(Re(diag(K_raw(0))))`` and absent from positive-lag
+        cross-covariances.
         """
         compute_dtype = compute_dtype or _kernel_compute_dtype()
         output_dtype = output_dtype or _kernel_output_dtype(
@@ -395,14 +398,12 @@ class HidaMatern:
             "omega": omega_c,
             "order": self.order,
         }
-        K = Ks(
+        K = _stabilized_state_covariance(
             params,
             tau_c,
+            jitter=s_c,
             compute_dtype=compute_dtype,
-            output_dtype=compute_dtype,
         )
-        zero_lag = jnp.equal(tau_c, 0.0)
-        K = K + jnp.eye(self.nple, dtype=K.dtype) * jnp.where(zero_lag, s_c, 0.0)
         return K.astype(_kernel_complex_dtype(output_dtype))
 
     @property
@@ -632,12 +633,17 @@ def make_Ks(order: int):
 
 
 def _stabilized_state_covariance(kernelparam, tau, *, jitter, compute_dtype):
-    """Return raw covariance plus instantaneous jitter at zero lag."""
+    """Return raw covariance plus relative diagonal jitter at zero lag.
+
+    Scaling by ``Re(diag(K(0)))`` preserves physical time-unit and amplitude
+    invariance across derivative states whose variances carry units
+    ``[f]^2 / [time]^{2r}``.
+    """
     K = Ks(kernelparam, tau, compute_dtype=compute_dtype, output_dtype=compute_dtype)
     zero_lag = jnp.equal(jnp.asarray(tau), 0.0)
-    return K + jnp.eye(K.shape[-1], dtype=K.dtype) * jnp.where(
-        zero_lag, jnp.asarray(jitter, dtype=K.real.dtype), 0.0
-    )
+    scale = jnp.where(zero_lag, jnp.asarray(jitter, dtype=K.real.dtype), 0.0)
+    delta = (scale * jnp.real(jnp.diag(K))).astype(K.dtype)
+    return K + jnp.diag(delta)
 
 
 def _raw_dynamics_covariances(kernelparam, tau, *, jitter, compute_dtype):
@@ -806,7 +812,7 @@ def spectral_density(kernel_spec: dict, freq):
     return s
 
 
-def sample_matern(n, dt, sigma, rho, jitter=TAU):
+def sample_matern(n, dt, sigma, rho, jitter=TAU, *, rng=None):
     """Sample a trajectory from a Matérn-1/2 Gaussian process.
 
     Parameters
@@ -823,6 +829,8 @@ def sample_matern(n, dt, sigma, rho, jitter=TAU):
         Diagonal added before the Cholesky factorisation. With ``dt`` small
         against ``rho`` neighbouring samples are nearly collinear, so the
         covariance is numerically semi-definite without it.
+    rng : int, numpy.random.Generator, or None, default=None
+        Seed or NumPy generator passed to :func:`numpy.random.default_rng`.
 
     Returns
     -------
@@ -833,6 +841,6 @@ def sample_matern(n, dt, sigma, rho, jitter=TAU):
     D = np.abs(t[None, :] - t[:, None])
     K = sigma**2 * np.exp(-D / rho) + jitter * np.eye(n)
     L = np.linalg.cholesky(K)
-    z = np.random.randn(n)
+    z = np.random.default_rng(rng).standard_normal(n)
     x = L @ z
     return x

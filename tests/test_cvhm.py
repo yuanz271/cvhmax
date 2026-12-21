@@ -841,6 +841,21 @@ def test_cvi_early_stopping_and_infer_overrides():
     assert not np.allclose(undamped_warmup, damped_warmup)
 
 
+@pytest.mark.parametrize("bad_dt", [0.0, -0.5, float("nan"), float("inf")])
+def test_invalid_dt_is_rejected_at_construction(bad_dt):
+    with pytest.raises(ValueError, match="dt must be finite and strictly positive"):
+        CVHM(1, bad_dt, [HidaMatern(order=0)])
+
+
+def test_invalid_n_components_and_kernel_count_rejected_at_construction():
+    with pytest.raises(ValueError, match="n_components must be >= 1"):
+        CVHM(0, 0.1, [])
+    with pytest.raises(ValueError, match="len\\(kernels\\)"):
+        CVHM(2, 0.1, [HidaMatern(order=0)])
+    with pytest.raises(ValueError, match="len\\(kernels\\)"):
+        CVHM(2, 0.1, [HidaMatern(order=0)] * 3)
+
+
 @pytest.mark.parametrize("bad_lr", [0.0, -0.5, float("nan"), float("inf")])
 def test_invalid_lr_is_rejected_at_construction_and_in_infer(bad_lr):
     kernel = HidaMatern(order=0)

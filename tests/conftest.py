@@ -118,7 +118,7 @@ def linear_gaussian_data(rng, dt):
     n_obs = 10
     sigma, rho = 1.0, 50.0
 
-    x = sample_matern(T, dt, sigma, rho)  # (T,)
+    x = sample_matern(T, dt, sigma, rho, rng=rng)  # (T,)
     x = np.asarray(x).reshape(T, 1)
 
     C = rng.standard_normal((n_obs, 1)) * 0.5
