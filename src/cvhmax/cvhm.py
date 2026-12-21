@@ -418,12 +418,16 @@ class CVHM:
         # state-space filtering and readout updates do not fall back to 10-bit
         # TF32 on accelerators.
         with jax.default_matmul_precision("highest"):
+            float_dtype = jnp.result_type(1.0)
+            alpha_arg = jnp.broadcast_to(
+                jnp.asarray(settings["alpha"], dtype=float_dtype), (self.n_components,)
+            )
             params = self.cvi.initialize_params(
                 y,
                 valid_y,
                 self.n_components,
                 random_state=random_state,
-                penalty=penalty(jnp.asarray(settings["alpha"]), self.n_components),
+                penalty=penalty(alpha_arg, self.n_components),
                 params=self.params,
             )
             alpha = resolve_alpha(self.loading, settings, params.alpha, self.n_components)
@@ -437,10 +441,6 @@ class CVHM:
             params = Params(C=C, d=params.d, R=params.R, alpha=alpha)
             context = self._inference_context(y.shape[0])
 
-            float_dtype = jnp.result_type(1.0)
-            alpha_arg = jnp.broadcast_to(
-                jnp.asarray(settings["alpha"], dtype=float_dtype), (self.n_components,)
-            )
             alpha_shape = (
                 jnp.asarray(settings["alpha_shape"], dtype=float_dtype)
                 if fits_ard

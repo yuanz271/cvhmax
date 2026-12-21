@@ -215,10 +215,7 @@ def fitted_alpha(params: Params) -> Array:
 
 def penalty(alpha: Array, n_latents: int) -> Array:
     """Return the penalty diagonal, zero at the bias index."""
-    alpha = jnp.asarray(alpha)
-    return jnp.concatenate(
-        (jnp.zeros(1, dtype=alpha.dtype), jnp.broadcast_to(alpha, (n_latents,)))
-    )
+    return jnp.concatenate((jnp.zeros(1), jnp.broadcast_to(alpha, (n_latents,))))
 
 
 def _posterior_precision(

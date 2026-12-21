@@ -53,7 +53,7 @@ def predict(z, Z, F, P):
     with jax.default_matmul_precision("highest"):
         S = Z + multi_dot((F.T, P, F))
         K = solve(S.T, (P @ F).T).T
-        L = jnp.eye(F.shape[0], dtype=Z.dtype) - K @ F.T
+        L = jnp.eye(F.shape[0], dtype=K.dtype) - K @ F.T
         Zp = multi_dot((K, Z, K.T)) + multi_dot((L, P, L.T))
         zp = K @ z
 
