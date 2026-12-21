@@ -90,11 +90,18 @@ class Gaussian(CVI):
         outer = design[:, :, None] * design[:, None, :]
         outer = outer.at[:, 1:, 1:].add(V)
         observed = valid_y.astype(m.dtype)
+        counts = jnp.sum(observed, axis=0)
+        # Center observations per feature before squaring. The flat bias prior
+        # leaves the conditional evidence and loadings invariant to per-feature
+        # shifts while avoiding catastrophic cancellation under large baselines.
+        offset = jnp.sum(jnp.where(valid_y, y, 0.0), axis=0) / counts
+        centered = jnp.where(valid_y, y - offset[None, :], 0.0)
         return LoadingTerms(
             precision=jnp.einsum("tn,tij->nij", observed, outer),
-            linear=jnp.einsum("tn,ti->ni", jnp.where(valid_y, y, 0.0), design),
-            counts=jnp.sum(observed, axis=0),
-            squared=jnp.sum(jnp.where(valid_y, y**2, 0.0), axis=0),
+            linear=jnp.einsum("tn,ti->ni", centered, design),
+            counts=counts,
+            squared=jnp.sum(centered**2, axis=0),
+            offset=offset,
         )
 
     @classmethod

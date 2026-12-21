@@ -7,12 +7,12 @@
 # z[k] = P[k]^-1 x[k]
 
 # - Information filtering
-# Predict:
-# M[k] = F[k]^-' Z[k-1] F[k]^-1
-# C[k] = M[k] (M[k] + Q[k]^-1)^-1
-# L[k] = I - C[k]
-# Z[k|k-1] = L[k] M[k] L[k]' + C[k] Q[k]^-1 C[k]'
-# z[k|k-1] = L[k] F[k]^-' z[k-1]
+# Predict (Woodbury-Joseph form; avoids inverting F):
+# S[k] = Z[k-1] + F[k]' Q[k]^-1 F[k]
+# K[k] = Q[k]^-1 F[k] S[k]^-1
+# L[k] = I - K[k] F[k]'
+# Z[k|k-1] = K[k] Z[k-1] K[k]' + L[k] Q[k]^-1 L[k]'
+# z[k|k-1] = K[k] z[k-1]
 
 # Update:
 # J[k] = H[k]' R[k]^-1 H[k]
@@ -51,11 +51,11 @@ def predict(z, Z, F, P):
         Predicted information vector and matrix.
     """
     with jax.default_matmul_precision("highest"):
-        M = solve(F.T, solve(F.T, Z.T).T)
-        C = solve((M + P).T, M.T).T
-        L = jnp.eye(C.shape[0]) - C
-        Zp = multi_dot((L, M, L.T)) + multi_dot((C, P, C.T))
-        zp = L @ solve(F.T, z)
+        S = Z + multi_dot((F.T, P, F))
+        K = solve(S.T, (P @ F).T).T
+        L = jnp.eye(F.shape[0], dtype=Z.dtype) - K @ F.T
+        Zp = multi_dot((K, Z, K.T)) + multi_dot((L, P, L.T))
+        zp = K @ z
 
     return zp, Zp
 

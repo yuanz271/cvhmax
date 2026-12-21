@@ -284,7 +284,7 @@ class Poisson(CVI):
     def check_ard_fit(cls, y: Array, valid_y: Array, n_components: int) -> None:
         """The flat-bias loading integral needs bounded, positive counts."""
         counts = jnp.sum(valid_y, axis=(0, 1))
-        totals = jnp.sum(y, axis=(0, 1))
+        totals = jnp.sum(jnp.where(valid_y, y, 0.0), axis=(0, 1))
         if not bool(jnp.all((totals > 0) & (totals < jnp.exp(MAX_LOGRATE) * counts))):
             raise ValueError(
                 "Poisson ARD requires positive total counts and a mean count "

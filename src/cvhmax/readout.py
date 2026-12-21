@@ -31,6 +31,9 @@ ReadoutObjective = Callable[..., float | Array]
 NEWTON_STEPS_PER_UPDATE = 3
 EVIDENCE_SETTLE_STEPS = 9
 BACKTRACKING_STEPS = 15
+# Cap per-step Newton displacement norm so flat curvature (e.g. above
+# MAX_LOGRATE) cannot overshoot the entire halving ladder and stall updates.
+MAX_NEWTON_STEP = 10.0
 
 # Failure codes reported by ``CVI.readout_failure``; ``READOUT_OK`` is healthy.
 READOUT_OK = 0
@@ -104,14 +107,19 @@ class LoadingTerms(NamedTuple):
     counts : Array
         Observed count per feature, shape ``(N,)``.
     squared : Array
-        Sum of squared observations per feature, shape ``(N,)``, needed for the
-        data-dependent Gaussian normalisation.
+        Sum of squared (centered) observations per feature, shape ``(N,)``,
+        needed for the data-dependent Gaussian normalisation.
+    offset : Array or None, default=None
+        Optional per-feature observation shift subtracted before forming
+        ``linear`` and ``squared``. Solvers restore it to the unpenalised bias
+        column; the flat-bias evidence is invariant to this shift.
     """
 
     precision: Array
     linear: Array
     counts: Array
     squared: Array
+    offset: Array | None = None
 
 
 def flattened(
@@ -269,6 +277,8 @@ def conjugate_solve(
     beta = jnp.linalg.solve(
         posterior, (terms.linear / variance[:, None])[..., None]
     )[..., 0]
+    if terms.offset is not None:
+        beta = beta.at[:, 0].add(terms.offset)
     C, d = split_readout(beta)
     variance = expected_squared_error(y, valid_y, m, V, C, d) / terms.counts
     return unstack_readout(beta, jnp.diag(variance), penalty_diagonal[1:])
@@ -325,9 +335,14 @@ def ard_fit_conjugate(
         precision = terms.precision / variance_[:, None, None] + jnp.diag(
             jnp.concatenate((jnp.zeros(1), alpha_))
         )[None]
-        covariance = jnp.linalg.inv(precision)
-        beta = covariance @ (terms.linear / variance_[:, None])[..., None]
-        return covariance, beta[..., 0], jnp.diagonal(covariance, axis1=1, axis2=2)
+        eye = jnp.broadcast_to(jnp.eye(n_latents + 1, dtype=precision.dtype), precision.shape)
+        covariance = jnp.linalg.solve(precision, eye)
+        beta = jnp.linalg.solve(
+            precision, (terms.linear / variance_[:, None])[..., None]
+        )[..., 0]
+        if terms.offset is not None:
+            beta = beta.at[:, 0].add(terms.offset)
+        return covariance, beta, jnp.diagonal(covariance, axis1=1, axis2=2)
 
     def step(carry, _):
         alpha_, variance_ = carry
@@ -404,14 +419,19 @@ def ard_fit_laplace(
     def newton_step(beta_n, alpha_, y_n, mask_n):
         grad = gradient(beta_n, alpha_, y_n, mask_n)
         direction = jnp.linalg.solve(curvature(beta_n, alpha_, y_n, mask_n), grad)
+        step_norm = jnp.linalg.norm(direction)
+        direction = direction * jnp.minimum(
+            1.0, MAX_NEWTON_STEP / jnp.maximum(step_norm, 1.0)
+        )
         scales = 0.5 ** jnp.arange(BACKTRACKING_STEPS)
         candidates = beta_n[None, :] - scales[:, None] * direction[None, :]
         losses = jax.vmap(lambda candidate: objective(candidate, alpha_, y_n, mask_n))(
             candidates
         )
-        best = jnp.argmin(losses)
+        safe_losses = jnp.where(jnp.isfinite(losses), losses, jnp.inf)
+        best = jnp.argmin(safe_losses)
         return jnp.where(
-            losses[best] < objective(beta_n, alpha_, y_n, mask_n),
+            safe_losses[best] < objective(beta_n, alpha_, y_n, mask_n),
             candidates[best], beta_n,
         )
 
@@ -446,7 +466,8 @@ def ard_fit_laplace(
         beta,
     )
     local = curvatures(beta, alpha, y, valid_y)
-    _, logdet = jnp.linalg.slogdet(local)
+    sign, logdet = jnp.linalg.slogdet(local)
+    logdet = jnp.where(sign > 0, logdet, jnp.nan)
     objective_values = jax.vmap(objective, in_axes=(0, None, 1, 1))(
         beta, alpha, y, valid_y
     )
@@ -502,7 +523,8 @@ def ard_evidence(
     posterior = terms.precision / variance[:, None, None] + jnp.diag(
         jnp.concatenate((jnp.zeros(1), jnp.exp(log_alpha)))
     )[None]
-    _, logdet = jnp.linalg.slogdet(posterior)
+    sign, logdet = jnp.linalg.slogdet(posterior)
+    logdet = jnp.where(sign > 0, logdet, jnp.nan)
     solved = jnp.linalg.solve(posterior, scaled[..., None])[..., 0]
     # Per feature: the Gaussian normalisation of the observation term, the
     # proper-Gaussian normalisation of the precision prior, and the

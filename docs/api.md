@@ -149,13 +149,14 @@ Source: `src/cvhmax/inference.py`
   order=..., omega=...)`: scalar real-valued covariance helpers.
 
 `HidaMatern.K(tau)` is a thin wrapper around `Ks`: it packs the object fields
-and applies the object's instantaneous state-space component `s I` only at
-zero lag. Positive-lag cross-covariances remain raw, and with `s=0` the result
-agrees with `Ks` up to dtype. Functional dynamics use the jittered stationary
-block and raw positive-lag cross-covariance, with Cholesky-based stationary
-solves. `HidaMatern.Af/Qf/Ab/Qb` pass the object's `s` to that policy. The raw
-state covariance is positive-lag oriented; `kernel(tau)` is the real, even
-scalar covariance.
+and applies the object's dimensionless relative instantaneous component
+`s * diag(Re(diag(K_raw(0))))` only at zero lag (preserving time-unit and
+amplitude invariance across derivative states). Positive-lag cross-covariances
+remain raw, and with `s=0` the result agrees with `Ks` up to dtype. Functional
+dynamics use the jittered stationary block and raw positive-lag cross-covariance,
+with Cholesky-based stationary solves. `HidaMatern.Af/Qf/Ab/Qb` pass the object's
+`s` to that policy. The raw state covariance is positive-lag oriented;
+`kernel(tau)` is the real, even scalar covariance.
 
 For JAX transformations where the matrix shape must be static, use
 `make_Ks(order)` to close over the integer order and pass only numerical

@@ -29,9 +29,10 @@
 - CVHM applies correlation scaling internally; retain this transformation
   when implementing custom filtering or kernel code because it improves
   conditioning of derivative-state covariance blocks.
-- `HidaMatern(s=1e-5)` is the conservative default. It represents a small
-  instantaneous state-space covariance component and is added only to `K(0)`;
-  it is not a universal replacement for correlation scaling.
+- `HidaMatern(s=1e-5)` is the conservative default. It adds a small relative
+  instantaneous diagonal component `s * diag(Re(diag(K_raw(0))))` only at
+  `K(0)` (so scaling time units or `sigma` leaves the correlation dynamics
+  invariant); it is not a universal replacement for correlation scaling.
 - Dynamics use Cholesky stationary solves and a bounded machine-scale fallback
   ladder. Derived process noise is symmetrized, not eigenvalue-clipped. The
   built-in Hida–Matérn state-space path supports orders 0, 1, and 2.

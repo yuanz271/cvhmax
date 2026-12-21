@@ -417,7 +417,12 @@ correct conversion is `μ = Z⁻¹ z` with no `−0.5` factor.
 
 ## Information-Form Filtering
 
-Filtering is performed in information form (precision matrices). The forward and backward passes are combined by `bifilter` to obtain smoothed latents.
+Filtering is performed in information form (precision matrices). The prediction
+step uses the Woodbury–Joseph form (`S = Z + Fᵀ P F`, `K = P F S⁻¹`,
+`L = I - K Fᵀ`, `Zp = K Z Kᵀ + L P Lᵀ`, `zp = K z`), which avoids inverting `F`
+and preserves symmetry and positive-definiteness across both small and large
+`dt / rho`. The forward and backward passes are combined by `bifilter` to
+obtain smoothed latents.
 
 Key code:
 
@@ -436,7 +441,7 @@ Source: `src/cvhmax/filtering.py`
 without state derivatives or jitter. The state-space implementation uses the
 related complex auxiliary kernel
 
-    k_z(tau) = sigma^2 * matern(abs(tau), rho, order) * exp(i * omega * abs(tau))
+    k_z(tau) = sigma^2 * matern(abs(tau), rho, order) * exp(i * omega * tau)
 
 and recovers the real process through `Re(k_z)`. This is an exact
 representation of the real oscillatory covariance, since
@@ -477,9 +482,11 @@ The kernel API has two layers with deliberately different roles:
   parameter container is a pytree, so it is suitable for `jax.jit`, `jax.vmap`,
   and `jax.scan`. It returns the raw complex state covariance.
 - `HidaMatern.K(tau)` is a convenience wrapper. It packs the dataclass fields,
-  delegates to `Ks`, and adds the object's optional instantaneous state-space
-  component `s I` only at zero lag. Positive-lag cross-covariances remain raw;
-  with `s=0`, it agrees with `Ks` up to dtype.
+  delegates to `Ks`, and adds the object's optional dimensionless relative
+  instantaneous component `s * diag(Re(diag(K_raw(0))))` only at zero lag
+  (preserving time-unit and amplitude invariance across derivative states).
+  Positive-lag cross-covariances remain raw; with `s=0`, it agrees with `Ks`
+  up to dtype.
 - Functional dynamics use the jittered stationary block and raw positive-lag
   cross-covariance. Cholesky solves are used for the stationary block, with a
   bounded machine-scale fallback ladder. Derived process-noise blocks are

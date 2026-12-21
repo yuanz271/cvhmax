@@ -70,10 +70,49 @@ def test_Ks_is_raw_and_HidaMatern_K_has_instantaneous_jitter():
     raw_lag = np.asarray(hm.Ks(params, 0.4))
     stabilized_zero = np.asarray(model.K(0.0))
     stabilized_lag = np.asarray(model.K(0.4))
-    npt.assert_allclose(
-        stabilized_zero, raw_zero + 1e-3 * np.eye(model.nple), atol=ATOL_TIGHT
-    )
+    expected_zero = raw_zero + 1e-3 * np.diag(np.real(np.diag(raw_zero)))
+    npt.assert_allclose(stabilized_zero, expected_zero, atol=ATOL_TIGHT)
     npt.assert_allclose(stabilized_lag, raw_lag, atol=ATOL_TIGHT)
+
+
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_relative_jitter_preserves_time_unit_and_amplitude_invariance(order):
+    """Rescaling time units or sigma leaves correlation-scaled dynamics invariant."""
+    from cvhmax.cvhm import CVHM
+
+    # Seconds (dt=0.01s, rho=0.1s, omega=2 rad/s) vs milliseconds (x1000).
+    m_sec = CVHM(
+        1, 0.01, [HidaMatern(sigma=1.0, rho=0.1, omega=2.0, order=order, s=1e-5)]
+    )
+    m_ms = CVHM(
+        1, 10.0, [HidaMatern(sigma=1.0, rho=100.0, omega=0.002, order=order, s=1e-5)]
+    )
+    # Amplitude rescaling (sigma=0.01 vs sigma=1.0).
+    m_small = CVHM(
+        1, 0.01, [HidaMatern(sigma=0.01, rho=0.1, omega=2.0, order=order, s=1e-5)]
+    )
+    tol = 1e-11 if jax.config.read("jax_enable_x64") else 1e-5
+    for other in (m_ms, m_small):
+        npt.assert_allclose(np.asarray(m_sec.Af()), np.asarray(other.Af()), rtol=tol, atol=tol)
+        npt.assert_allclose(np.asarray(m_sec.Qf()), np.asarray(other.Qf()), rtol=tol, atol=tol)
+        npt.assert_allclose(np.asarray(m_sec.Q0()), np.asarray(other.Q0()), rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("order", [0, 1, 2])
+def test_K0_is_strictly_hermitian_for_all_orders(order):
+    """Ks(kp, 0.0) and HidaMatern.K(0.0) are exactly Hermitian even in float32."""
+    spec = {"sigma": 2.1, "rho": 1.3, "omega": 3.7, "order": order}
+    K0_raw = np.asarray(hm.Ks(spec, 0.0))
+    K0_obj = np.asarray(HidaMatern(**spec, s=1e-5).K(0.0))
+    npt.assert_array_equal(K0_raw, K0_raw.conj().T)
+    npt.assert_array_equal(K0_obj, K0_obj.conj().T)
+
+
+def test_sample_matern_reproducible_with_rng():
+    """Passing rng makes sample_matern deterministic without touching global RNG."""
+    a = hm.sample_matern(20, 0.1, 1.0, 0.5, rng=123)
+    b = hm.sample_matern(20, 0.1, 1.0, 0.5, rng=np.random.default_rng(123))
+    npt.assert_array_equal(a, b)
 
 
 def test_dynamics_jitter_is_explicit_and_effective():

@@ -179,6 +179,15 @@ class CVHM:
     def __post_init__(self):
         """Resolve the selected CVI subclass and validate fit settings."""
         self.cvi = CVI.registry[self.observation]
+        self.n_components = _validated_integer(
+            self.n_components, "n_components", minimum=1
+        )
+        self.dt = _validated_float(self.dt, "dt", strict=True)
+        if len(self.kernels) != self.n_components:
+            raise ValueError(
+                f"len(kernels) ({len(self.kernels)}) must equal "
+                f"n_components ({self.n_components})"
+            )
         self._loading_settings()  # fail at construction, not at the first fit
         self.tol = _validated_float(self.tol, "tol", strict=True)
         self.cvi_tol = _validated_float(self.cvi_tol, "cvi_tol", strict=False)
