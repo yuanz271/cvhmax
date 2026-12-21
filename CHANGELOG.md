@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## 0.7.1
+
+### Fixed
+
+- Replaced the double-`F`-inversion information-filter prediction in
+  `filtering.predict` with the algebraically equivalent Woodbury–Joseph form
+  (`S = Z + Fᵀ P F`, `K = P F S⁻¹`, `L = I - K Fᵀ`,
+  `Zp = K Z Kᵀ + L P Lᵀ`, `zp = K z`), eliminating numerical blowup and loss of
+  positive-definiteness at moderate-to-large `dt / rho` and supporting singular
+  or zero transition matrices with 1 solve instead of 3 (#21).
+- Scaled zero-lag jitter `HidaMatern.s` proportionally to the stationary
+  diagonal (`s * diag(Re(diag(K_raw(0))))`), restoring physical time-unit and
+  amplitude invariance across derivative states, and enforced exact Hermiticity
+  of `K(0)` at zero lag (#21).
+- Centered per-feature observations in `Gaussian.loading_terms` (restoring the
+  shift to the flat-prior bias in solvers), eliminating catastrophic
+  cancellation in `ard_evidence` under nonzero observation baselines (#21).
+- Added a `MAX_NEWTON_STEP` trust-region cap and non-finite loss masking in
+  `ard_fit_laplace` so Poisson ARD Newton updates escape flat curvature above
+  `MAX_LOGRATE` and ignore `NaN` candidate losses (#21).
+- Validated `n_components >= 1`, finite `dt > 0`, and
+  `len(kernels) == n_components` in `CVHM.__post_init__`, and masked `y` with
+  `valid_y` in `Poisson.check_ard_fit` (#21).
+- Fixed the complex auxiliary kernel formula in `docs/algorithms.md`
+  (`exp(i * omega * tau)`).
+
+### Improved
+
+- Unified `ard_fit_conjugate`, `ard_fit_laplace`, and `ard_evidence` on single
+  Cholesky factorizations, removed the redundant `alpha_arg` path in favor of
+  `params.alpha`, and added an optional `rng` parameter to `sample_matern`
+  (#21).
+
 ## 0.7.0
 
 ### Improved
